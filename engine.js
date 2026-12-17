@@ -11,7 +11,12 @@
     return Number.isFinite(parsed) ? parsed : fallback;
   };
 
-  const floorYen = (value) => Math.floor(Math.max(0, number(value)) + 1e-9);
+  // 乗除算でちょうど整数になる金額が浮動小数点誤差で1円欠けるのを防ぐ。
+  function floorYen(value) {
+    const amount = Math.max(0, number(value));
+    const nearest = Math.round(amount);
+    return Math.abs(nearest - amount) <= Math.max(1e-9, Number.EPSILON * amount * 2) ? nearest : Math.floor(amount);
+  }
 
   function roundHalfUp(value, decimals = 0) {
     const factor = 10 ** decimals;
@@ -47,9 +52,9 @@
   }
 
   function normalizeQuantity(value, item, master = {}) {
-    const fallback = number(item?.standardQuantity, 1);
+    if (!(number(value) > 0)) return 0;
     const rule = quantityRule(item, master);
-    return roundHalfUp(Math.max(rule.min, number(value, fallback)), rule.decimals);
+    return roundHalfUp(Math.max(rule.min, number(value)), rule.decimals);
   }
 
   function overheadRate(base, rule) {
@@ -85,15 +90,26 @@
 
   function calculateItem(line, master, options = {}) {
     const item = line.masterItem || line;
-    const quantity = normalizeQuantity(line.quantity, item, master);
+    const quantity = line.inputPending ? 0 : normalizeQuantity(line.quantity, item, master);
     const standardQuantity = Math.max(1e-9, number(item.standardQuantity, 1));
     const correctionRate = number(line.correctionRate, 0);
     const ruleCorrectionRate = Object.values(line.correctionSelections || {}).reduce((sum, value) => sum + number(value), 0);
-    const conditionValue = number(line.conditionValue, item.conditionFormula?.default);
-    const conditionFactor = item.conditionFormula
-      ? roundHalfUp(number(item.conditionFormula.a) * conditionValue + number(item.conditionFormula.b), master.rounding?.correctionDecimals ?? 2)
+    const formula = item.conditionFormula;
+    const conditionValue = line.conditionValue === undefined ? formula?.default : number(line.conditionValue);
+    const appliedConditionValue = formula ? Math.min(conditionValue, formula.cap ?? Infinity) : undefined;
+    const conditionFactor = formula
+      ? roundHalfUp(number(formula.a) * appliedConditionValue + number(formula.b), master.rounding?.correctionDecimals ?? 2)
       : 1;
     const correctionFactor = roundHalfUp(conditionFactor + ruleCorrectionRate + correctionRate, master.rounding?.correctionDecimals ?? 2);
+    const range = item.applicability;
+    const outside = (value, limits) => (limits.minimum != null && value < limits.minimum)
+      || (limits.maximum != null && value > limits.maximum);
+    // 標準単価は明細の入力途中も表示する。未入力・適用範囲外を固定費や切片で計上しない。
+    const excluded = quantity <= 0 || correctionFactor <= 0
+      || (formula && (!(conditionValue > 0) || outside(conditionValue, formula)))
+      || (range && range.unit === item.unit && outside(quantity, range))
+      || (range?.unit === "km²" && item.unit !== "km²" && line.workArea !== undefined && outside(number(line.workArea), range));
+    const appliedQuantity = excluded ? 0 : Math.min(quantity, item.quantityCap ?? Infinity);
 
     const standardLabor = floorYen(roleCost(item.laborDays, master.roles));
     const standardMachine = item.expenseFormula
@@ -102,52 +118,66 @@
     const standardCommunication = floorYen(standardLabor * number(item.communicationRate));
     const standardMaterial = floorYen(standardLabor * number(item.materialRate));
     const standardDirect = standardLabor + standardMachine + standardCommunication + standardMaterial;
+    const nonlinearPricing = Boolean(item.quantityFormula || item.expenseFormula || item.pricingMode === "manualUnitPrice");
+    const nationalUnitTable = master.jurisdictionCode === "mlit" && !nonlinearPricing;
+    // 用地測量の面積はm²で保存し、査定単価は原表どおり10,000m²当りで丸める。
+    const priceQuantity = nationalUnitTable && item.unit === "m²" && standardQuantity === 10000 ? 10000 : 1;
+    const priceScale = priceQuantity / standardQuantity;
+    const priceCount = appliedQuantity / priceQuantity;
+    const digits = master.rounding?.surveyUnitPriceSignificantDigits || 4;
+    const adoptPrice = (value) => options.useFourSignificantDigits === false ? floorYen(value) : truncateSignificant(value, digits);
+    const precisionRate = number(line.precisionRate ?? item.precisionRate);
+    const precisionShare = number(item.expenseFormula?.precisionMachineShare, 1);
+    const standardPrecision = item.precisionEligible
+      ? floorYen((standardLabor + floorYen(standardMachine * precisionShare)) * precisionRate)
+      : 0;
 
-    let quantityFactor = quantity / standardQuantity;
-    if (item.quantityFormula?.type === "linearPercent") {
+    let quantityFactor = appliedQuantity / standardQuantity;
+    if (appliedQuantity > 0 && item.quantityFormula?.type === "linearPercent") {
       quantityFactor = roundHalfUp(
-        (number(item.quantityFormula.a) * quantity + number(item.quantityFormula.b)) / 100,
+        (number(item.quantityFormula.a) * appliedQuantity + number(item.quantityFormula.b)) / 100,
         master.rounding?.correctionDecimals ?? 2
       );
     }
-    const scale = quantityFactor;
-    let labor = floorYen(standardLabor * scale * correctionFactor);
-    let machine = item.expenseFormula
-      ? floorYen((number(item.expenseFormula.a) * quantity + number(item.expenseFormula.b)) * number(item.expenseFormula.unit, 1000))
+    // 電子成果品・旅費用の直接人件費も補正済み単価を採用してから数量を掛ける。
+    const laborUnitPrice = nationalUnitTable ? adoptPrice(standardLabor * priceScale * correctionFactor) : null;
+    let labor = nationalUnitTable
+      ? floorYen(laborUnitPrice * priceCount)
+      : floorYen(standardLabor * quantityFactor * correctionFactor);
+    let machine = item.expenseFormula && appliedQuantity > 0
+      ? floorYen((number(item.expenseFormula.a) * appliedQuantity + number(item.expenseFormula.b)) * number(item.expenseFormula.unit, 1000))
       : floorYen(labor * number(item.machineRate));
     let communication = floorYen(labor * number(item.communicationRate));
     let material = floorYen(labor * number(item.materialRate));
     if (item.pricingMode === "manualUnitPrice") {
       labor = 0;
-      machine = item.manualCostComponent === "machine" ? floorYen(number(line.manualUnitPrice) * quantity) : 0;
+      machine = item.manualCostComponent === "machine" ? floorYen(number(line.manualUnitPrice) * appliedQuantity) : 0;
       communication = 0;
       material = 0;
     }
     const rawCalculatedDirect = labor + machine + communication + material;
-    const nonlinearPricing = Boolean(item.quantityFormula || item.expenseFormula || item.pricingMode === "manualUnitPrice");
     const rawUnitPrice = nonlinearPricing
-      ? floorYen(rawCalculatedDirect / Math.max(quantity, 1e-9))
-      : floorYen((standardDirect / standardQuantity) * correctionFactor);
+      ? floorYen(rawCalculatedDirect / Math.max(appliedQuantity, 1e-9))
+      : floorYen(standardDirect * priceScale * correctionFactor);
     const unitPrice = item.pricingMode === "manualUnitPrice"
       ? floorYen(line.manualUnitPrice)
-      : options.useFourSignificantDigits === false
-      ? rawUnitPrice
-      : truncateSignificant(rawUnitPrice, master.rounding?.surveyUnitPriceSignificantDigits || 4);
-    const directWork = item.pricingMode === "manualUnitPrice"
-      ? rawCalculatedDirect
-      : nonlinearPricing
-      ? (options.useFourSignificantDigits === false
-          ? rawCalculatedDirect
-          : truncateSignificant(rawCalculatedDirect, master.rounding?.surveyUnitPriceSignificantDigits || 4))
-      : floorYen(unitPrice * quantity);
-    const roundingAdjustment = directWork - labor - machine - communication - material;
+      : adoptPrice(rawUnitPrice);
 
     const precisionLabor = item.precisionEligible ? labor : 0;
-    const precisionMachine = item.precisionEligible
-      ? (item.expenseFormula ? floorYen(machine * number(item.expenseFormula.precisionMachineShare, 1)) : machine)
-      : 0;
-    const precisionRate = number(line.precisionRate, item.precisionRate);
-    const precision = floorYen((precisionLabor + precisionMachine) * precisionRate);
+    const precisionMachine = item.precisionEligible ? floorYen(machine * precisionShare) : 0;
+    const precision = nationalUnitTable
+      ? floorYen(standardPrecision * quantityFactor * correctionFactor)
+      : floorYen((precisionLabor + precisionMachine) * precisionRate);
+    // 国交省の単価表は精度管理費を含む合計に変化率を掛けてから有効桁を処理する。
+    // 精度管理費は内訳として取り出し、合計へ二重に加算しない。
+    const rawTotalUnitPrice = nationalUnitTable ? floorYen((standardDirect + standardPrecision) * priceScale * correctionFactor) : null;
+    const totalUnitPrice = nationalUnitTable ? adoptPrice(rawTotalUnitPrice) : null;
+    const directWork = nationalUnitTable
+      ? floorYen(totalUnitPrice * priceCount) - precision
+      : item.pricingMode === "manualUnitPrice"
+      ? rawCalculatedDirect
+      : nonlinearPricing ? adoptPrice(rawCalculatedDirect) : floorYen(unitPrice * priceCount);
+    const roundingAdjustment = directWork - rawCalculatedDirect;
 
     return {
       id: line.id,
@@ -158,10 +188,12 @@
       standardQuantity,
       unit: item.unit || "式",
       quantity,
+      appliedQuantity,
       correctionRate,
       ruleCorrectionRate,
       totalCorrectionRate: ruleCorrectionRate + correctionRate,
       conditionValue,
+      appliedConditionValue,
       conditionFactor,
       correctionFactor,
       quantityFactor,
@@ -171,10 +203,12 @@
       standardCommunication,
       standardMaterial,
       standardDirect,
-      standardUnitPrice: truncateSignificant(
-        floorYen(standardDirect / standardQuantity),
-        master.rounding?.surveyUnitPriceSignificantDigits || 4
-      ),
+      standardPrecision,
+      standardUnitPrice: truncateSignificant(standardDirect * priceScale, digits),
+      priceQuantity,
+      laborUnitPrice,
+      rawTotalUnitPrice,
+      totalUnitPrice,
       rawUnitPrice,
       unitPrice,
       labor,
@@ -183,6 +217,8 @@
       material,
       roundingAdjustment,
       precision,
+      precisionLabor,
+      precisionMachine,
       precisionRate,
       directWork,
       total: directWork + precision,
@@ -204,6 +240,8 @@
 
     const travelMode = options.travelMode || master.travel?.defaultMode || "manual";
     const travel = travelCost(directLabor, travelMode, estimate.costs?.travel, master.travel);
+    const lodging = travelMode === "lodging" ? floorYen(estimate.costs?.lodging) : 0;
+    const registration = floorYen(estimate.costs?.registration);
     const roundtrip = floorYen(estimate.costs?.roundtrip);
     const baseCost = floorYen(estimate.costs?.baseCost);
     const other = floorYen(estimate.costs?.other);
@@ -212,18 +250,21 @@
       ? electronicDeliverableCost(directLabor, master.electronicDeliverable)
       : 0;
     const safetyRate = number(options.safetyRate, 0);
-    const safetyBase = directWork + precision + electronic + travel + baseCost + other;
+    const safetyBase = directWork + precision + electronic + travel + lodging + baseCost + other;
     const safety = floorYen(safetyBase * safetyRate);
 
-    const directMeasurement = directWork + precision + electronic + travel + roundtrip + baseCost + other + inspection + safety;
+    const directMeasurement = directWork + precision + electronic + travel + lodging + roundtrip + baseCost + other + registration + inspection + safety;
     const overheadBase = Math.max(0, directMeasurement - inspection);
     const calculatedOverheadRate = overheadRate(overheadBase, master.overhead);
     const overheadBeforeAdjustment = floorYen(overheadBase * calculatedOverheadRate / 100);
     const workFeeBeforeAdjustment = directMeasurement + overheadBeforeAdjustment;
-    const adjustmentUnit = options.adjustBusinessPrice === false ? 1 : number(master.rounding?.businessPriceUnit, 1000);
-    const businessPrice = Math.floor(workFeeBeforeAdjustment / adjustmentUnit) * adjustmentUnit;
-    const adjustment = workFeeBeforeAdjustment - businessPrice;
-    const overhead = Math.max(0, overheadBeforeAdjustment - adjustment);
+    const adjustmentUnit = options.adjustBusinessPrice === false ? 1 : Math.max(1, floorYen(master.rounding?.businessPriceUnit ?? 10000));
+    const requestedAdjustment = workFeeBeforeAdjustment % adjustmentUnit;
+    // 端数は諸経費からのみ差し引く。少額明細で諸経費が足りないときは調整前の額を保つ。
+    const adjustmentSkipped = requestedAdjustment > overheadBeforeAdjustment;
+    const adjustment = adjustmentSkipped ? 0 : requestedAdjustment;
+    const overhead = overheadBeforeAdjustment - adjustment;
+    const businessPrice = directMeasurement + overhead;
     const taxRate = number(options.taxRate, master.taxRate);
     const tax = floorYen(businessPrice * taxRate);
     const total = businessPrice + tax;
@@ -241,6 +282,8 @@
         electronic,
         travel,
         travelMode,
+        lodging,
+        registration,
         roundtrip,
         baseCost,
         other,
@@ -252,6 +295,8 @@
         overheadBase,
         overheadRate: calculatedOverheadRate,
         overheadBeforeAdjustment,
+        adjustmentUnit,
+        adjustmentSkipped,
         adjustment,
         overhead,
         businessPrice,

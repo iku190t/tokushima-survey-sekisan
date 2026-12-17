@@ -32,6 +32,8 @@ assert.deepStrictEqual(
 
 assert.strictEqual(engine.truncateSignificant(123456, 4), 123400, "有効4桁止め");
 assert.strictEqual(engine.truncateSignificant(9999, 4), 9999, "4桁以下はそのまま");
+assert.strictEqual(engine.floorYen(17476300 * 1.13), 19748219, "浮動小数点の微差で1円不足させない");
+assert.strictEqual(engine.floorYen(19748218.9999), 19748218, "実際の円未満は切り捨てる");
 assert.deepStrictEqual(engine.quantityRule({ unit: "点" }, master), { decimals: 0, step: 1, min: 0, integer: true }, "点数は整数入力");
 assert.deepStrictEqual(engine.quantityRule({ unit: "km" }, master), { decimals: 3, step: .001, min: 0, integer: false }, "距離は小数第3位まで");
 assert.strictEqual(engine.normalizeQuantity(9.9997, { unit: "点", standardQuantity: 10 }, master), 10, "点数の小数を整数へ正規化");

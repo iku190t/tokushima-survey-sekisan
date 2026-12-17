@@ -1,0 +1,2 @@
+# Catalog SHA-256 is computed over the published LF bytes.
+data/master-standard-*.json text eol=lf

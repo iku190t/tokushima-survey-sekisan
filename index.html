@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://www.googletagmanager.com; worker-src 'self' blob: https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://www.google-analytics.com https://region1.google-analytics.com; img-src 'self' data: blob: https://www.google-analytics.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://www.googletagmanager.com; worker-src 'self' blob: https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://www.google-analytics.com https://region1.google-analytics.com; img-src 'self' data: blob: https://www.google-analytics.com; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/standard_fonts/; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>web積算｜設計・測量・調査計画・地質 業務積算</title>
   <meta name="description" content="設計、測量、調査・計画、地質を年度別技術者単価と根拠表示付きで計算するWeb業務積算ソフト">
@@ -14,7 +14,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/web-sekisan-32.png?v=20260825-2">
   <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/web-sekisan-180.png?v=20260825-2">
   <link rel="manifest" href="site.webmanifest?v=20260825-2">
-  <link rel="stylesheet" href="styles.css?v=20260831-2">
+  <link rel="stylesheet" href="styles.css?v=20261217-1">
 </head>
 <body data-business-scope="design">
   <header class="app-header">
@@ -140,7 +140,7 @@
                     <th>作業項目・根拠</th>
                     <th>積算数量</th>
                     <th>条件・変化率</th>
-                    <th>1単位当り単価</th>
+                    <th>採用単価</th>
                     <th>直接作業費</th>
                     <th>精度管理費</th>
                     <th class="no-print"><span class="sr-only">操作</span></th>
@@ -164,17 +164,19 @@
             </div>
             <div class="cost-grid">
               <label class="field"><span>旅費交通費の算定</span><select id="travelMode"><option value="noLodging">宿泊なし：直接人件費×0.56%（上限23万円）</option><option value="lodging">宿泊あり：直接人件費×0.83%（上限31.3万円）</option><option value="manual">率によらず実費積上げ</option></select></label>
-              <label class="field"><span>旅費交通費（実費積上げ時）</span><input class="cost-input" data-cost="travel" type="number" min="0" step="1"></label>
+              <label class="field"><span id="travelLabel">旅費交通費（実費積上げ時）</span><input class="cost-input" data-cost="travel" type="number" min="0" step="1"></label>
+              <label class="field" id="lodgingField" hidden><span>宿泊費・宿泊手当の合計（税抜・円）</span><input class="cost-input" data-cost="lodging" type="number" min="0" step="1"><small>旅費率に含まれない分を別途入力します。往復の移動にかかる人件費は往復経費に入力してください。</small></label>
               <label class="field"><span>往復経費</span><input class="cost-input" data-cost="roundtrip" type="number" min="0" step="1"></label>
               <label class="field"><span>基地費</span><input class="cost-input" data-cost="baseCost" type="number" min="0" step="1"></label>
               <label class="field"><span>その他原価</span><input class="cost-input" data-cost="other" type="number" min="0" step="1"></label>
+              <label class="field"><span>登記手数料（安全費の対象外）</span><input class="cost-input" data-cost="registration" type="number" min="0" step="1"></label>
               <label class="field"><span>成果検定費</span><input class="cost-input" data-cost="inspection" type="number" min="0" step="1"></label>
               <label class="field"><span>消費税率</span><input id="taxRate" type="number" min="0" max="100" step="0.1"></label>
             </div>
             <div class="option-row">
               <label class="check"><input id="useElectronic" type="checkbox"><span>電子成果品作成費を自動計上</span></label>
               <label class="check"><input id="useFourDigits" type="checkbox"><span>測量単価を有効4桁で止める</span></label>
-              <label class="check"><input id="adjustBusinessPrice" type="checkbox"><span>業務価格を千円止め</span></label>
+              <label class="check"><input id="adjustBusinessPrice" type="checkbox"><span>業務価格を1万円止め（単価契約は外す）</span></label>
               <label class="field inline-select"><span>安全費</span><select id="safetyRate"></select></label>
             </div>
           </section>
@@ -228,7 +230,17 @@
       <div class="workspace-grid business-workspace">
         <div class="workspace-main">
           <section class="card add-card business-add-card no-print">
-            <div class="card-title-row"><div><p class="section-kicker">WORK ITEM</p><h2 id="consultingAddHeading">設計作業項目を追加</h2></div></div>
+            <div class="card-title-row"><div><p class="section-kicker">WORK ITEM</p><h2 id="consultingAddHeading">設計作業項目を追加</h2></div>
+              <button type="button" class="button" id="openWorkCatalog" aria-haspopup="dialog">収録項目と原表を見る</button>
+            </div>
+            <dialog class="walk-catalog" id="workCatalog" aria-labelledby="workCatalogTitle">
+              <div class="card-title-row"><h2 id="workCatalogTitle">収録項目と原表</h2><form method="dialog"><button class="button" type="submit">閉じる</button></form></div>
+              <div class="catalog-controls">
+                <label class="field"><span>作業区分</span><select id="workCatalogFamily"></select></label>
+                <label class="field"><span>計算方法</span><select id="workCatalogMode"><option value="all">すべて</option><option value="auto">条件・数量で計算</option><option value="manual">原表を確認して手動入力</option><option value="reference">参照用の表</option></select></label>
+              </div>
+              <div class="catalog-list" id="workCatalogList"></div>
+            </dialog>
             <div class="work-keyword-filter">
               <span>キーワードから選ぶ</span>
               <div id="consultingKeywordList" class="work-keyword-list" role="group" aria-label="設計等のキーワード"></div>
@@ -277,6 +289,7 @@
               <label class="field" data-consulting-scope="geology"><span>地質一般：間接調査費</span><input class="consulting-cost" data-cost="geologyIndirect" type="number" min="0" step="1"></label>
               <label class="field" data-consulting-scope="geology"><span>地質一般：諸経費対象外費用</span><input class="consulting-cost" data-cost="geologyExcluded" type="number" min="0" step="1"></label>
             </div>
+            <div id="geologySafetyFields" data-consulting-scope="geology"></div>
             <details class="additional-cost-entry" open>
               <summary>市場単価・材料・機械・運搬・個別見積を根拠付きで追加</summary>
               <div class="additional-cost-grid">
@@ -294,8 +307,9 @@
             </details>
             <div class="option-row consulting-options">
               <label class="field inline-select" data-consulting-scope="design-planning"><span>電子成果品作成費</span><select id="consultingElectronicMode"><option value="none">計上しない</option><option value="detailed">概略・予備・詳細設計</option><option value="other">その他の設計業務</option></select></label>
+              <label class="check" data-consulting-scope="design-planning"><input id="consultingComputerUseManual" type="checkbox"><span>電子計算機使用料を手動計上済み（自動2%を除く）</span></label>
               <label class="check"><input id="consultingIncludeSurvey" type="checkbox"><span>現在の測量積算を合算</span></label>
-              <label class="check"><input id="consultingAdjustBusinessPrice" type="checkbox"><span>総合業務価格を千円止め</span></label>
+              <label class="check"><input id="consultingAdjustBusinessPrice" type="checkbox"><span>経費体系ごとに業務価格を1万円止め（単価契約は外す）</span></label>
               <label class="field inline-select"><span>消費税率</span><input id="consultingTaxRate" type="number" min="0" max="100" step="0.1"></label>
             </div>
             <div class="warning-box compact-warning"><strong>入力上の注意</strong><p>市場単価、ボーリング機械・材料、運搬・仮設、旅費、特殊解析等は案件条件で変わるため、該当欄へ積み上げてください。未入力の0円は「不要」と確定した意味ではありません。</p></div>
@@ -403,6 +417,7 @@
             <span class="badge">A4印刷対応</span>
           </div>
           <p class="report-lead">見積書と積算根拠を、選択した順に一つのPDFとして出力します。「印刷」画面のプリンターで「PDFに保存」を選んでください。</p>
+          <div class="report-target"><label class="field"><span>出力する積算</span><select id="reportScope"><option value="survey">測量のみ</option><option value="combined">設計・調査計画・地質</option></select></label><output id="reportAmount" aria-live="polite"></output></div>
           <div id="reportCompleteness" class="report-completeness" aria-live="polite"></div>
 
           <h3 class="settings-heading">宛先・見積条件</h3>
@@ -517,19 +532,20 @@
         </section>
         <ol class="flow-list">
           <li><strong>作業項目を選ぶ</strong><span>基準書の標準歩掛に、年度マスターの日額単価と直接経費率を掛けます。</span></li>
-          <li><strong>数量と規定条件を入れる</strong><span>標準数量と1点・1km等の計上単価を区別して表示します。変化率は各表の合計値を入力し、深浅測量の水面幅と現地測量の作業量補正式は自動計算します。</span></li>
+          <li><strong>数量と規定条件を入れる</strong><span>地域や地形などの条件を選ぶと補正が反映されます。用地測量で単価が10,000m²当たりの場合も、積算数量欄には面積をm²で入力します。</span></li>
           <li><strong>直接測量費を作る</strong><span>直接作業費、精度管理費、電子成果品作成費、旅費等、成果検定費、安全費を合算します。</span></li>
-          <li><strong>諸経費と消費税を計算</strong><span>成果検定費を除く対象額で諸経費率を算定し、業務価格を千円単位に調整します。</span></li>
+          <li><strong>諸経費と消費税を計算</strong><span>成果検定費を除く対象額で諸経費率を算定し、業務価格を1万円単位に調整します。</span></li>
         </ol>
-        <div class="callout"><strong>PDF・写真から始める場合</strong><br>「PDF・写真から取込み」で資料を読み取り、確認・修正画面で業務名、発注者、担当部署、場所、期間、元の文章、ページ、単位、数量、職種、人工を確認します。低確信度候補、金額、年度・見積提出先は初期選択しません。確認ボタンを押すまで積算データは変更されません。</div>
-        <div class="callout"><strong>数量の入力桁</strong><br>点・回・箇所・業務・測線・本・枚・日など、数えられる数量は整数だけ入力できます。m・km・m²・km²・ha・m³・t・時間などの連続量は小数第3位までです。測量134項目×3年度と、設計・調査計画・地質1,393歩掛の全項目に入力規則を明示し、画面入力、PDF取込み、保存済みJSONの読込みでも同じ規則を適用します。</div>
+        <div class="callout"><strong>PDF・写真から始める場合</strong><br>パソコンで資料を開き、文字を作業項目・単位・数量の欄へドラッグします。項目だけで反映待ちに追加でき、未確定の明細は各業務の画面で入力します。業務名が空欄の場合は、資料から読み取った名称が入ることがあります。</div>
+        <div class="callout"><strong>設計・調査計画・地質の作業を探す</strong><br>「収録項目と原表を見る」で、条件と数量から計算できる作業、原表の確認と職種別の人工入力が必要な作業、参照用の表を区別できます。見積書は「帳票・PDF」で出力対象と税込額を確認してください。</div>
+        <div class="callout"><strong>数量の入力桁</strong><br>点・回・箇所・業務・測線・本・枚・日など、数えられる数量は整数だけ入力できます。m・km・m²・km²・ha・m³・t・時間などの連続量は小数第3位までです。項目ごとに数量欄の単位と入力桁を確認してください。</div>
         <div class="callout"><strong>低確度・未照合63ページの扱い</strong><br>年度統合版777ページのうち、国土交通省本省資料との対応が低確度または未照合だった63ページを個別台帳化しました。48ページは計算表なし、15ページは表ありです。63ページすべてを自動計算から除外し、公式改定資料の系統を確認できた表も、表単位の対応検証が終わるまでは選択・補正に使いません。</div>
         <div class="callout"><strong>測量の作業規程上の分類</strong><br>第2編「基準点測量」、第3編「地形測量及び写真測量」、第4編「地形測量及び写真測量（三次元点群測量）」、第5編「応用測量」に分けています。空中写真・航空レーザ・UAV・地上レーザは第3編／第4編、深浅測量は第5編の河川測量内です。「共通」は積算基準の共通費目で、作業規程の測量種別とは別に表示します。</div>
         <div class="formula-grid">
-          <div><span>諸経費率</span><code>Z = 288.50 × X<sup>-0.084</sup></code><small>50万円以下95.8%、1億円超61.4%、中間は小数1位四捨五入</small></div>
+          <div><span>諸経費率</span><code>Z = 288.50 × X<sup>-0.084</sup></code><small>50万円以下95.8%、1億円超61.4%、中間は小数第2位を四捨五入</small></div>
           <div><span>電子成果品作成費</span><code>2.3 × x<sup>0.44</sup></code><small>x＝直接人件費（千円）、1万円以上17万円以下、千円未満切捨て</small></div>
           <div><span>旅費交通費（宿泊なし）</span><code>直接人件費 × 0.56%</code><small>上限23万円。往復旅行時間の直接人件費を別途計上しません。</small></div>
-          <div><span>旅費交通費（宿泊あり）</span><code>直接人件費 × 0.83%</code><small>上限31.3万円。往復旅行時間の直接人件費は別途計上します。</small></div>
+          <div><span>旅費交通費（宿泊あり）</span><code>直接人件費 × 0.83%</code><small>上限31.3万円。宿泊費・宿泊手当と往復旅行時間の直接人件費を別途計上します。</small></div>
         </div>
         <div class="warning-box">
           <strong>実務利用前の照合</strong>
@@ -559,7 +575,7 @@
               <table class="standards-table">
                 <thead><tr><th>積算基準体系</th><th>主な対象</th><th>現在の対応</th></tr></thead>
                 <tbody>
-                  <tr><td><a href="https://www.mlit.go.jp/tec/gyoumu_sekisan.html" target="_blank" rel="noopener noreferrer">国土交通省・設計業務等標準積算基準</a></td><td>測量、土木設計、調査計画、地質</td><td><span class="scope-status partial">R6～R8年度別</span>国交省掲載152 PDF・3,054ページを取得台帳化。測量134項目と、設計・調査計画・地質の職種別歩掛1,393行を収録。条件表・補正式が未構造化の歩掛は自動計算不可。適用通知・特記仕様と根拠付き積上費用は案件ごとに確認</td></tr>
+                  <tr><td><a href="https://www.mlit.go.jp/tec/gyoumu_sekisan.html" target="_blank" rel="noopener noreferrer">国土交通省・設計業務等標準積算基準</a></td><td>測量、土木設計、調査計画、地質</td><td><span class="scope-status partial">R6～R8年度別</span>国交省掲載152 PDF・3,054ページを取得台帳化。測量、設計・調査計画・地質の歩掛を年度別に収録。条件表・補正式が未構造化の歩掛は自動計算不可。適用通知・特記仕様と根拠付き積上費用は案件ごとに確認</td></tr>
                   <tr><td><a href="https://www.mlit.go.jp/kowan/kowan_fr5_000019.html" target="_blank" rel="noopener noreferrer">国土交通省・港湾請負工事積算基準</a></td><td>港湾の測量・調査、船舶・機械損料、水中部調査</td><td><span class="scope-status pending">別体系・未収録</span></td></tr>
                   <tr><td><a href="https://www.mlit.go.jp/koku/koku_tk9_000006.html" target="_blank" rel="noopener noreferrer">国土交通省・空港土木工事共通仕様書等</a></td><td>空港土木の調査・設計・測量</td><td><span class="scope-status pending">別体系・未収録</span></td></tr>
                   <tr><td><a href="https://www-2.kkr.mlit.go.jp/land/sekisannkijunn1.html" target="_blank" rel="noopener noreferrer">用地調査等業務費積算基準</a></td><td>権利、建物、営業、土地評価、補償説明等</td><td><span class="scope-status pending">別体系・未収録</span></td></tr>
@@ -653,24 +669,25 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="data/prefectures.js?v=20260823-1"></script>
-  <script src="data/national-standard-masters.js?v=20260831-1"></script>
+  <script src="data/national-standard-masters.js?v=20261217-1"></script>
   <script src="data/official-role-prices.js?v=20260822-1"></script>
   <script src="data/official-source-catalog.js?v=20260829-1"></script>
   <script src="data/consulting-master.js?v=20260823-1"></script>
   <script src="data/consulting-work-catalog.js?v=20260824-1"></script>
-  <script src="data/consulting-condition-rules.js?v=20260831-1"></script>
+  <script src="data/consulting-condition-rules.js?v=20261217-1"></script>
   <script src="data/consulting-rule-pack.js?v=20260824-3"></script>
   <script src="data/estimation-compliance-catalog.js?v=20260824-2"></script>
-  <script src="data/verified-work-item-expansions.js?v=20260823-1"></script>
+  <script src="data/verified-work-item-expansions.js?v=20261217-1"></script>
   <script src="data/unit-catalog.js?v=20260824-1"></script>
-  <script src="engine.js?v=20260824-2"></script>
-  <script src="consulting-engine.js?v=20260831-1"></script>
-  <script src="reference-case-engine.js?v=20260824-1"></script>
-  <script src="document-import-engine.js?v=20260829-2"></script>
-  <script src="document-reader.js?v=20260823-1"></script>
-  <script src="app.js?v=20260831-1"></script>
-  <script src="consulting.js?v=20260829-2"></script>
-  <script src="document-import.js?v=20260829-3"></script>
+  <script src="engine.js?v=20261217-1"></script>
+  <script src="consulting-engine.js?v=20261217-1"></script>
+  <script src="reference-case-engine.js?v=20261217-1"></script>
+  <script src="document-import-engine.js?v=20261217-1"></script>
+  <script src="document-reader.js?v=20261217-1"></script>
+  <script src="app.js?v=20261217-1"></script>
+  <script src="consulting.js?v=20261217-1"></script>
+  <script src="work-catalog.js?v=20261217-1"></script>
+  <script src="document-import.js?v=20261217-1"></script>
   <script src="analytics.js?v=20260823-1"></script>
 </body>
 </html>

@@ -224,16 +224,22 @@
   }
 
   function findConditionRule(preset, conditionRules, fiscalYear) {
-    return (conditionRules?.rules || []).find((rule) => {
+    const matched = (conditionRules?.rules || []).find((rule) => {
       if (rule.serviceType && rule.serviceType !== preset?.serviceType) return false;
       if (number(fiscalYear) < number(rule.fiscalYearFrom, 0)) return false;
       if (rule.fiscalYearTo && number(fiscalYear) > number(rule.fiscalYearTo)) return false;
       try {
         const pattern = String(rule.presetLabelPattern || "").replace(/（/g, "\\(").replace(/）/g, "\\)").normalize("NFKC");
-        return new RegExp(pattern).test(String(preset?.label || "").normalize("NFKC"));
+        return new RegExp(pattern).test(String(preset?.originalLabel || preset?.label || "").normalize("NFKC"));
       }
       catch (_error) { return false; }
     }) || null;
+    const formula = matched?.quantityFormula;
+    if (formula && (number(fiscalYear) < number(formula.fiscalYearFrom) ||
+        (formula.excludeLabelPattern && new RegExp(formula.excludeLabelPattern).test(preset.label)))) {
+      return { ...matched, quantityFormula: null };
+    }
+    return matched;
   }
 
   function calculateConditionCorrection(rule, values) {
@@ -241,9 +247,16 @@
     const entries = [];
     let rate = 0;
     for (const input of rule.inputs || []) {
-      if (input.type === "select-rate") {
+      if (input.type === "number-limit") {
+        const raw = values?.[input.id];
+        const value = number(raw);
+        if (!(value > 0 && value <= input.limit)) return { valid: false, inputId: input.id,
+          reason: `${input.label}を0より大きく${input.limit}${input.unit}以下で入力してください。上限を超える場合は別途積み上げます。`,
+          factor: 0, rate: 0, entries };
+        entries.push({ id: input.id, label: input.label, selection: `${value} ${input.unit}` });
+      } else if (input.type === "select-rate") {
         const selected = (input.options || []).find((option) => option.value === values?.[input.id]);
-        if (!selected && input.required) return { valid: false, reason: `${input.label}を選択してください`, factor: 0, rate: 0, entries };
+        if (!selected && input.required) return { valid: false, inputId: input.id, reason: `${input.label}を選択してください`, factor: 0, rate: 0, entries };
         if (!selected) continue;
         const selectedRate = number(selected.rate);
         rate += selectedRate;
@@ -265,9 +278,10 @@
     if (!calculation?.valid || !rule?.quantityFormula) return { multiplier: calculation?.multiplier || 0, summary: standardQuantitySummary(calculation) };
     const formula = rule.quantityFormula;
     const quantity = calculation.quantities.find((entry) => entry.key === formula.input)?.quantity;
-    if (formula.type !== "linear" || !Number.isFinite(quantity)) return { multiplier: calculation.multiplier, summary: standardQuantitySummary(calculation) };
-    const multiplier = number(formula.a) * quantity + number(formula.b);
-    return { multiplier, summary: `${formula.label} ＝ ${roundHalfUp(multiplier, 6)}倍` };
+    if (formula.type !== "linear" || !Number.isFinite(quantity) || quantity >= formula.upperExclusive) return { multiplier: calculation.multiplier, summary: standardQuantitySummary(calculation) };
+    const multiplier = roundHalfUp(number(formula.a) * quantity + number(formula.b), formula.decimals ?? 9);
+    const source = formula.upperExclusive ? "単独区間" : "測線延長";
+    return { multiplier, summary: `${source} ${quantity} km／${formula.label} ＝ ${roundHalfUp(multiplier, 6)}倍` };
   }
 
   function overheadRate(base, rule) {
@@ -286,12 +300,69 @@
     return Math.min(number(rule.maximum), Math.max(number(rule.minimum), calculated));
   }
 
+  // 国交省 H28改定（3）p.2～6・13～14、H29改定（3）p.5～6、
+  // H31改定（3）p.2～3、R8改定（3）p.3～4。電子成果品作成費と別の直接経費。
+  function includesComputerUse(preset) {
+    return preset?.serviceType === "design" && ["2-1", "2-2", "2-3", "3-1", "5-3"].includes(preset.familyCode);
+  }
+
+  // 旧ファイルの計算済み人工・補正係数を信用せず、数量、条件と当該年度の原表から再計算する。
+  function resolveEstimateLine(line, fiscalYear, master, rolePrices, preset, rule, family) {
+    const service = master?.serviceTypes?.find((item) => item.id === line.serviceType);
+    const walk = line.standardWalk;
+    if (!service) return { reason: "業務区分を確認してください" };
+    if (line.inputPending) return { reason: "数量・適用条件または人工が未入力です" };
+    if (walk) {
+      if (Number(walk.fiscalYear) !== Number(fiscalYear)) return { reason: "歩掛年度が選択年度と一致しません" };
+      if (!preset || preset.id !== walk.id || preset.serviceType !== line.serviceType || Number(preset.fiscalYear) !== Number(fiscalYear)) return { reason: "この年度・業務の標準歩掛を確認できません" };
+      const coverage = classifyPresetCoverage(preset, rule, family);
+      if (!coverage.canCalculate) return { reason: coverage.label };
+      if (!walk.conditionsConfirmed) return { reason: "適用条件を確認してください" };
+      if (walk.conditionRuleId && walk.conditionRuleId !== rule?.id) return { reason: "適用する補正規則が変わっています" };
+      const correction = calculateConditionCorrection(rule, walk.conditionValues);
+      if (!correction.valid) return { reason: correction.reason };
+      const source = { ...line, taskName: preset.label, costSystem: preset.costSystem || service.calculationSystem, includesComputerUse: includesComputerUse(preset),
+        geologyPreparation: preset.serviceType === "geologyGeneral" && preset.familyCode === "3-5" };
+      const normalizedWalk = { ...walk, standardUnit: preset.standardUnit, coverageStatus: coverage.status, coverageLabel: coverage.label, conditionEntries: correction.entries, correctionFactor: correction.factor };
+      if (line.lineType === "amount") {
+        if (preset.serviceType !== "geologyGeneral" || (coverage.status !== "market-rate-input" && !rule?.allowMarketQuote)) return { reason: "市場単価を適用できない業務です" };
+        const validation = validateDomainValue(line.quantity, line.unit);
+        if (!line.unit || !validation.domain.known || !validation.valid) return { reason: validation.reason || "市場単価の単位を確認してください" };
+        if (!Number.isSafeInteger(Number(line.unitPrice)) || Number(line.unitPrice) <= 0 || !String(line.priceSource || "").trim()) return { reason: "市場単価と単価根拠を確認してください" };
+        if (line.correctionFactor != null && Number(line.correctionFactor) !== correction.factor) return { reason: "保存時の市場単価補正を確認してください" };
+        normalizedWalk.quantitySummary = `市場単価数量 ${validation.value} ${validation.domain.unit}`;
+        normalizedWalk.coverageStatus = "market-rate-input";
+        normalizedWalk.coverageLabel = "採用単価 × 数量（標準人工との重複計上なし）";
+        return { line: { ...source, quantity: validation.value, unit: validation.domain.unit, correctionFactor: correction.factor, standardWalk: normalizedWalk } };
+      }
+      if (coverage.status === "market-rate-input") return { reason: "市場単価と単価根拠を入力してください" };
+      if (!(number(preset.roles?.[line.role]) > 0) || !floorYen(rolePrices?.[line.role])) return { reason: "職種と年度単価を確認してください" };
+      const inputs = {};
+      for (const entry of Array.isArray(walk.quantities) ? walk.quantities : []) {
+        if (entry?.key) inputs[entry.key] = entry.quantity;
+      }
+      const calculation = calculateStandardQuantity(preset.standardUnit, inputs, preset.quantitySpec);
+      if (!calculation.valid) return { reason: calculation.reason };
+      const quantity = calculateRuleQuantityMultiplier(calculation, rule);
+      const multiplier = quantity.multiplier * correction.factor;
+      const days = normalizeDays(preset.roles[line.role] * multiplier);
+      const quantitySummary = quantity.summary + (rule?.inputs.length ? `／${correction.summary}` : "");
+      return { line: { ...source, days, standardWalk: { ...normalizedWalk, quantitySummary, quantityMultiplier: quantity.multiplier, multiplier } } };
+    }
+    if (line.lineType === "amount" || line.referenceRuleId) return { reason: "作業項目を再選択してください" };
+    const roleGroup = line.serviceType === "planning" && line.costSystem === "survey" ? "survey" : service.roleGroup;
+    if (!master.roleGroups[roleGroup]?.some((role) => role.id === line.role) || !floorYen(rolePrices?.[line.role])) return { reason: "職種と年度単価を確認してください" };
+    if (!(normalizeDays(line.days) > 0)) return { reason: "人工を入力してください" };
+    return { line: { ...line, costSystem: roleGroup === "survey" ? "survey" : service.calculationSystem, includesComputerUse: false, geologyPreparation: false } };
+  }
+
   function calculateRoleLine(line, rolePrices, serviceTypes) {
     const service = (serviceTypes || []).find((entry) => entry.id === line.serviceType);
     if (line.lineType === "amount") {
       return {
         id: line.id,
         lineType: "amount",
+        geologyPreparation: Boolean(line.geologyPreparation),
         serviceType: line.serviceType,
         calculationSystem: line.costSystem || service?.calculationSystem || "design",
         serviceName: service?.name || line.serviceType || "未分類",
@@ -317,6 +388,8 @@
       role: line.role,
       days,
       dailyRate,
+      includesComputerUse: Boolean(line.includesComputerUse),
+      geologyPreparation: Boolean(line.geologyPreparation),
       amount: floorYen(days * dailyRate),
     };
   }
@@ -347,20 +420,80 @@
     };
   }
 
-  function calculateEstimate(state, master, rolePrices, surveyBusinessPrice = 0) {
-    const lines = (state?.lines || []).map((line) => calculateRoleLine(line, rolePrices, master?.serviceTypes));
-    const additionalCosts = (state?.additionalCosts || []).map((entry) => ({
+  // 国交省 積算基準（参考資料）総則（10）。複数体系は各費目で調整し、合算時に再調整しない。
+  function adjustExpense(base, expense, enabled) {
+    const raw = base + expense;
+    const remainder = enabled ? raw % 10000 : 0;
+    const skipped = remainder > expense;
+    const adjustment = skipped ? 0 : remainder;
+    return { expense: expense - adjustment, price: raw - adjustment, adjustment, skipped };
+  }
+
+  // 地質調査積算基準 1-4 表1（R6～R8 p.5）。大市街地等の表外条件は積上げとする。
+  const geologySafetyRegions = [
+    { key: "cityA", label: "市街地甲", rate: 10 },
+    { key: "cityB", label: "市街地乙・都市近郊", rate: 9.5 },
+    { key: "other", label: "その他", rate: 4.5 }
+  ];
+
+  function geologySafetyCost(settings, labor, nonLabor) {
+    const empty = (reason = "") => ({ base: 0, rate: 0, amount: 0, reason });
+    if (!settings?.mode || settings.mode === "none") return empty();
+    const deduction = number(settings.directExpenses, -1);
+    if (settings.directExpenses == null || settings.directExpenses === "" || !Number.isSafeInteger(deduction) || deduction < 0 || deduction > nonLabor) {
+      return empty("対象外の直接経費を、人件費以外の直接調査費の範囲で入力してください。ない場合は0円です。");
+    }
+    const base = labor + nonLabor - deduction;
+    if (base <= 0) return empty("直接経費を除く直接調査費を入力してください。");
+    let rate = geologySafetyRegions.find((item) => item.key === settings.mode)?.rate;
+    if (settings.mode === "weighted") {
+      let length = 0;
+      let weighted = 0;
+      for (const region of geologySafetyRegions) {
+        const distance = number(settings[region.key] ?? 0, -1);
+        if (distance < 0) return empty("地域別の距離は0以上で入力してください。");
+        length += distance;
+        weighted += distance * region.rate;
+      }
+      if (!length) return empty("加重平均に使用する地域別の距離を入力してください。");
+      rate = roundHalfUp(weighted / length, 1);
+    }
+    if (!rate) return empty("安全費の地域区分を確認してください。");
+    return { base, rate, amount: floorYen(base * Math.round(rate * 10) / 1000), reason: "" };
+  }
+
+  function additionalCost(entry) {
+    const costBuckets = ["designDirectExpenses", "surveyPlanningDirectExpenses", "geologyDirectNonLabor", "geologyIndirect", "geologyExcluded"];
+    const validation = validateDomainValue(entry.quantity, entry.unit);
+    const unitPrice = Number(entry.unitPrice);
+    let reason = "";
+    if (!costBuckets.includes(entry.costBucket)) reason = "計上先を選択してください";
+    else if (!String(entry.name || "").trim()) reason = "名称・規格を入力してください";
+    else if (!String(entry.unit || "").trim() || !validation.domain.known) reason = "単位を選択してください";
+    else if (!validation.valid) reason = validation.reason;
+    else if (!Number.isSafeInteger(unitPrice) || unitPrice <= 0) reason = "単価を1円以上の整数で入力してください";
+    else if (!Number.isSafeInteger(Math.floor(validation.value * unitPrice))) reason = "数量と単価の積が大きすぎます";
+    else if (!String(entry.source || "").trim()) reason = "単価根拠を入力してください";
+    if (reason) return { ...entry, reason, amount: 0 };
+    return {
       id: entry.id,
       category: String(entry.category || "other"),
-      costBucket: String(entry.costBucket || "designDirectExpenses"),
-      name: String(entry.name || "案件別積上げ費用").trim() || "案件別積上げ費用",
-      quantity: number(entry.quantity),
-      unit: normalizeQuantityUnit(entry.unit || "式"),
-      unitPrice: floorYen(entry.unitPrice),
-      amount: floorYen(number(entry.quantity) * number(entry.unitPrice)),
-      source: String(entry.source || "").trim(),
+      costBucket: entry.costBucket,
+      name: String(entry.name).trim(),
+      quantity: validation.value,
+      unit: validation.domain.unit,
+      unitPrice,
+      amount: floorYen(validation.value * unitPrice),
+      source: String(entry.source).trim(),
       sourceDate: String(entry.sourceDate || "").trim()
-    }));
+    };
+  }
+
+  function calculateEstimate(state, master, rolePrices, surveyBusinessPrice = 0) {
+    const lines = (state?.lines || []).map((line) => calculateRoleLine(line, rolePrices, master?.serviceTypes));
+    const additional = (state?.additionalCosts || []).map(additionalCost);
+    const additionalCosts = additional.filter((entry) => !entry.reason);
+    const excludedCosts = additional.filter((entry) => entry.reason);
     const additionalAmount = (bucket) => additionalCosts.filter((entry) => entry.costBucket === bucket).reduce((sum, entry) => sum + entry.amount, 0);
     const designLines = lines.filter((line) => line.calculationSystem === "design");
     const surveyLines = lines.filter((line) => line.calculationSystem === "survey");
@@ -368,49 +501,60 @@
     const sumAmount = (entries) => entries.reduce((sum, line) => sum + line.amount, 0);
 
     const designLabor = sumAmount(designLines);
+    const computerUseLabor = sumAmount(designLines.filter((line) => line.includesComputerUse));
+    const computerUse = state?.options?.computerUseManual ? 0 : floorYen(computerUseLabor * 2 / 100);
     const designDirectExpenses = floorYen(state?.costs?.designDirectExpenses) + additionalAmount("designDirectExpenses");
     const electronicMode = state?.options?.electronicMode || "none";
     const electronic = electronicMode === "none"
       ? 0
       : electronicDeliverableCost(designLabor, master?.designRules?.electronic?.[electronicMode]);
-    const alpha = number(master?.designRules?.alpha, 0.35);
-    const beta = number(master?.designRules?.beta, 0.35);
-    const otherCost = floorYen(designLabor * alpha / Math.max(1e-9, 1 - alpha));
-    const designBusinessCost = designLabor + designDirectExpenses + electronic + otherCost;
-    const generalManagement = floorYen(designBusinessCost * beta / Math.max(1e-9, 1 - beta));
-    const designBusinessPrice = designBusinessCost + generalManagement;
+    // 0.35/0.65 を浮動小数のまま使うと、割り切れる大きな金額で1円の過少計上になる。
+    const alpha = Math.round(number(master?.designRules?.alpha, 0.35) * 10000);
+    const beta = Math.round(number(master?.designRules?.beta, 0.35) * 10000);
+    const otherCost = floorYen(designLabor * alpha / Math.max(1, 10000 - alpha));
+    const designBusinessCost = designLabor + designDirectExpenses + electronic + computerUse + otherCost;
+    const adjust = state?.options?.adjustBusinessPrice !== false;
+    const design = adjustExpense(designBusinessCost, floorYen(designBusinessCost * beta / Math.max(1, 10000 - beta)), adjust);
+    const generalManagement = design.expense;
+    const designBusinessPrice = design.price;
 
     const surveyPlanningLabor = sumAmount(surveyLines);
     const surveyPlanningDirectExpenses = floorYen(state?.costs?.surveyPlanningDirectExpenses) + additionalAmount("surveyPlanningDirectExpenses");
     const surveyPlanningDirect = surveyPlanningLabor + surveyPlanningDirectExpenses;
     const surveyRule = master?.surveyRulesByYear?.[number(state?.fiscalYear)];
     const surveyPlanningOverheadRate = overheadRate(surveyPlanningDirect, surveyRule?.overhead);
-    const surveyPlanningOverhead = floorYen(surveyPlanningDirect * surveyPlanningOverheadRate / 100);
-    const surveyPlanningBusinessPrice = surveyPlanningDirect + surveyPlanningOverhead;
+    const planning = adjustExpense(surveyPlanningDirect, floorYen(surveyPlanningDirect * Math.round(surveyPlanningOverheadRate * 10) / 1000), adjust);
+    const surveyPlanningOverhead = planning.expense;
+    const surveyPlanningBusinessPrice = planning.price;
 
-    const geologyLabor = sumAmount(geologyLines);
+    const geologyPreparation = sumAmount(geologyLines.filter((line) => line.geologyPreparation));
+    const geologyLabor = sumAmount(geologyLines) - geologyPreparation;
     const geologyDirectNonLabor = floorYen(state?.costs?.geologyDirectNonLabor) + additionalAmount("geologyDirectNonLabor");
-    const geologyIndirect = floorYen(state?.costs?.geologyIndirect) + additionalAmount("geologyIndirect");
+    const safety = geologySafetyCost(state?.options?.geologySafety, geologyLabor, geologyDirectNonLabor);
+    const geologyIndirect = floorYen(state?.costs?.geologyIndirect) + additionalAmount("geologyIndirect") + geologyPreparation + safety.amount;
     const geologyExcluded = floorYen(state?.costs?.geologyExcluded) + additionalAmount("geologyExcluded");
     const geologyTarget = geologyLabor + geologyDirectNonLabor + geologyIndirect;
     const geologyOverheadRate = overheadRate(geologyTarget, master?.geologyRules?.overhead);
-    const geologyOverhead = floorYen(geologyTarget * geologyOverheadRate / 100);
-    const geologyBusinessPrice = geologyTarget + geologyOverhead + geologyExcluded;
+    const geology = adjustExpense(geologyTarget + geologyExcluded, floorYen(geologyTarget * Math.round(geologyOverheadRate * 10) / 1000), adjust);
+    const geologyOverhead = geology.expense;
+    const geologyBusinessPrice = geology.price;
 
     const includedSurveyBusinessPrice = state?.options?.includeSurvey ? floorYen(surveyBusinessPrice) : 0;
-    const rawBusinessPrice = includedSurveyBusinessPrice + surveyPlanningBusinessPrice + designBusinessPrice + geologyBusinessPrice;
-    const adjustmentUnit = state?.options?.adjustBusinessPrice ? 1000 : 1;
-    const businessPrice = Math.floor(rawBusinessPrice / adjustmentUnit) * adjustmentUnit;
-    const adjustment = rawBusinessPrice - businessPrice;
+    const businessPrice = includedSurveyBusinessPrice + surveyPlanningBusinessPrice + designBusinessPrice + geologyBusinessPrice;
+    const adjustment = design.adjustment + planning.adjustment + geology.adjustment;
+    const rawBusinessPrice = businessPrice + adjustment;
     const taxRate = Math.max(0, number(state?.options?.taxRate, 0.1));
     const tax = floorYen(businessPrice * taxRate);
 
     return {
       lines,
       additionalCosts,
+      excludedCosts,
       totals: {
         surveyBusinessPrice: includedSurveyBusinessPrice,
         designLabor,
+        computerUseLabor,
+        computerUse,
         designDirectExpenses,
         electronic,
         otherCost,
@@ -424,6 +568,11 @@
         surveyPlanningOverhead,
         surveyPlanningBusinessPrice,
         geologyLabor,
+        geologyPreparation,
+        geologySafety: safety.amount,
+        geologySafetyBase: safety.base,
+        geologySafetyRate: safety.rate,
+        geologySafetyIssue: safety.reason,
         geologyDirectNonLabor,
         geologyIndirect,
         geologyExcluded,
@@ -432,6 +581,10 @@
         geologyOverhead,
         geologyBusinessPrice,
         rawBusinessPrice,
+        designAdjustment: design.adjustment,
+        surveyPlanningAdjustment: planning.adjustment,
+        geologyAdjustment: geology.adjustment,
+        adjustmentSkipped: design.skipped || planning.skipped || geology.skipped,
         adjustment,
         businessPrice,
         taxRate,
@@ -441,5 +594,5 @@
     };
   }
 
-  return { floorYen, roundHalfUp, normalizeDays, normalizeCorrectionFactor, normalizeQuantityUnit, inputDomainForUnit, validateDomainValue, hasUnresolvedCalculationRules, classifyPresetCoverage, parseStandardQuantity, calculateStandardQuantity, standardQuantitySummary, findConditionRule, calculateConditionCorrection, calculateRuleQuantityMultiplier, overheadRate, electronicDeliverableCost, createManualLine, calculateRoleLine, calculateEstimate };
+  return { floorYen, roundHalfUp, normalizeDays, normalizeCorrectionFactor, normalizeQuantityUnit, inputDomainForUnit, validateDomainValue, hasUnresolvedCalculationRules, classifyPresetCoverage, parseStandardQuantity, calculateStandardQuantity, standardQuantitySummary, findConditionRule, calculateConditionCorrection, calculateRuleQuantityMultiplier, overheadRate, electronicDeliverableCost, createManualLine, calculateRoleLine, calculateEstimate, resolveEstimateLine, includesComputerUse, geologySafetyRegions, geologySafetyCost };
 });

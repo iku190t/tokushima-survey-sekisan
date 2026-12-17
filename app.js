@@ -102,7 +102,7 @@
     if (value === "" || value === null || value === undefined) return null;
     const rule = quantityRule(item, master);
     const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed < rule.min) return null;
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed < rule.min || parsed > Number.MAX_SAFE_INTEGER) return null;
     if (rule.integer && !Number.isInteger(parsed)) return null;
     if (Math.abs(parsed - Number(parsed.toFixed(rule.decimals))) >= 1e-9) return null;
     return parsed;
@@ -178,11 +178,11 @@
     }
   }
 
+  let toastTimer;
   let masters = loadMasters();
   let recoverableDraft = loadSavedEstimate();
   let estimate = emptyEstimate();
   let editorMasterId = estimate.masterId;
-  let toastTimer;
   let saveTimer;
   let sessionDirty = false;
   const recentlyImportedSurveyLineIds = new Set();
@@ -277,7 +277,7 @@
   function selectedSurveySourceRows(master, item) {
     const links = Array.isArray(master.sourceLinks) ? master.sourceLinks.filter((entry) => typeof entry === "object") : [];
     const findLink = (word) => links.find((entry) => String(entry.label || "").includes(word));
-    const fullBook = findLink("第1編 測量業務") || links[0];
+    const fullBook = item?.source?.url ? item.source : findLink("第1編 測量業務") || links[0];
     const measurementStandard = findLink("測量業務積算基準");
     const rolePrices = findLink("技術者単価");
     const gsiRegulation = (officialSourceCatalog.sources || []).find((source) => source.jurisdictionCode === "gsi" && Number(source.fiscalYear) === Number(master.fiscalYear));
@@ -379,8 +379,8 @@
       .filter((master) => master && !reservedIds.has(master.id) && master.catalogManaged && master.jurisdictionCode === "mlit" && master.verificationStatus === "standard-reference")
       .map((master) => normalizeMasterMetadata(master, "mlit"));
     const custom = stored
-      .filter((master) => master && !reservedIds.has(master.id) && master.id !== legacyMlitMasterId && master.id !== "r8-tokushima-2026" && !master.catalogManaged && master.scopeStatus !== "rate-comparison" && master.scopeStatus !== "retired-comparison" && master.scopeStatus !== "national-standard-reference")
-      .map((master) => normalizeMasterMetadata(master));
+      .filter((master) => master && !reservedIds.has(master.id) && master.id !== legacyMlitMasterId && master.id !== "r8-tokushima-2026" && (!master.catalogManaged || master.scopeStatus === "user-custom" && master.verificationStatus === "user-supplied") && master.scopeStatus !== "rate-comparison" && master.scopeStatus !== "retired-comparison" && master.scopeStatus !== "national-standard-reference")
+      .map((master) => markCustomMaster(master));
     return [...national, ...downloadedStandards, ...custom].sort((a, b) => num(b.fiscalYear) - num(a.fiscalYear));
   }
 
@@ -401,7 +401,7 @@
       consulting: defaultConsultingState(),
       conditionMemory: defaultConditionMemory(),
       workflowState: defaultWorkflowState(),
-      costs: { travel: 0, roundtrip: 0, baseCost: 0, other: 0, inspection: 0 },
+      costs: { travel: 0, lodging: 0, registration: 0, roundtrip: 0, baseCost: 0, other: 0, inspection: 0 },
       options: { useElectronicDeliverable: true, useFourSignificantDigits: true, adjustBusinessPrice: true, travelMode: "noLodging", safetyRate: 0, taxRate: masters.find((master) => master.id === defaultMasterId)?.taxRate ?? masters[0]?.taxRate ?? .1 }
     };
   }
@@ -420,7 +420,7 @@
       fiscalYear: 2026,
       lines: [],
       costs: { designDirectExpenses: 0, geologyDirectNonLabor: 0, geologyIndirect: 0, geologyExcluded: 0 },
-      options: { includeSurvey: false, electronicMode: "none", adjustBusinessPrice: false, taxRate: 0.1 }
+      options: { includeSurvey: false, electronicMode: "none", adjustBusinessPrice: true, taxRate: 0.1 }
     };
   }
 
@@ -496,7 +496,8 @@
 
   function persistIssuerProfile(report = {}) {
     const profile = Object.fromEntries(issuerProfileFields.map((field) => [field, String(report[field] || "").slice(0, 300)]));
-    localStorage.setItem(ISSUER_PROFILE_KEY, JSON.stringify(profile));
+    try { localStorage.setItem(ISSUER_PROFILE_KEY, JSON.stringify(profile)); }
+    catch (_) { showToast("自社情報を端末に保存できません。積算書ファイルを保存してください"); }
   }
 
   function defaultReportSettings(localDate = "") {
@@ -513,45 +514,113 @@
     };
   }
 
+  function readData(text) {
+    return JSON.parse(text, (key, value) => {
+      if (["__proto__", "prototype", "constructor"].includes(key)) throw new Error("データに不正なキーがあります");
+      return value;
+    });
+  }
+
+  function markCustomMaster(master) {
+    delete master.catalogManaged;
+    delete master.catalogEntryId;
+    master.bundled = false;
+    master.scopeStatus = "user-custom";
+    master.verificationStatus = "user-supplied";
+    return normalizeMasterMetadata(master);
+  }
+
+  function validateCustomMaster(master) {
+    if (!master?.roles || !master.workItems?.length || !Array.isArray(master.workItems) ||
+        !Number.isInteger(master.fiscalYear) || master.fiscalYear < 2000 || master.fiscalYear > 2200 ||
+        !Object.keys(master.roles).length || Object.values(master.roles).some(r => !Number.isSafeInteger(r?.price) || r.price <= 0)) {
+      throw new Error("年度、技術者単価または作業項目を確認してください");
+    }
+    if (!master.overhead || !["a", "b", "lowerRate", "upperRate", "lowerLimit", "upperLimit"].every(key => Number.isFinite(master.overhead[key])) ||
+        !Array.isArray(master.safetyRates) || !master.safetyRates.some(row => row.rate === 0) ||
+        master.safetyRates.some(row => !Number.isFinite(row.rate) || row.rate < 0 || row.rate > 1) ||
+        !Number.isFinite(master.taxRate) || master.taxRate < 0 || master.taxRate > 1) throw new Error("諸経費率・安全費率・税率の定義を確認してください");
+    const codes = new Set();
+    for (const item of master.workItems) {
+      if (typeof item?.code !== "string" || !item.code || codes.has(item.code) || !(item.standardQuantity > 0) || !item.unit || !item.name ||
+          !Array.isArray(item.correctionRules || []) || (item.correctionRules || []).some(rule => !rule.id || !(isMatrixRule(rule) ? rule.rates && rule.dimensions.every(d => d.options?.length) : rule.options?.length)) ||
+          Object.keys(item.laborDays || {}).some(key => !Object.hasOwn(master.roles, key))) {
+        throw new Error("作業コード、標準数量または職種に誤りがあります");
+      }
+      codes.add(item.code);
+    }
+    if (master.sourceLinks && !Array.isArray(master.sourceLinks)) throw new Error("資料一覧の形式を確認してください");
+    return markCustomMaster(master);
+  }
+
+  function normalizeDraft(saved) {
+    if (!Array.isArray(saved?.lines) || !Array.isArray(saved.consulting?.lines ?? []) || !Array.isArray(saved.consulting?.additionalCosts ?? [])) throw new Error("積算書の明細形式が違います");
+    const base = emptyEstimate();
+    const draft = { ...base, ...saved };
+    if ([legacyMlitMasterId, "r8-tokushima-2026"].includes(draft.masterId)) draft.masterId = defaultMasterId;
+    const master = masters.find(entry => entry.id === draft.masterId);
+    if (!master) throw new Error("積算書に指定された単価セットが見つかりません。元の端末で編集版の単価を含む積算書を保存してください");
+    draft.submissionJurisdictionCode = normalizeSubmissionJurisdictionCode(draft.submissionJurisdictionCode);
+    draft.projectInfo = { ...base.projectInfo, ...saved.projectInfo };
+    draft.caseFile = { ...base.caseFile, ...saved.caseFile, sources: Array.isArray(saved.caseFile?.sources) ? saved.caseFile.sources : [] };
+    draft.costs = { ...base.costs, ...saved.costs };
+    draft.options = { ...base.options, ...saved.options };
+    if (!Number.isFinite(draft.options.safetyRate) || draft.options.safetyRate < 0 || draft.options.safetyRate > 1 || !["noLodging","lodging","manual"].includes(draft.options.travelMode)) throw new Error("旅費または安全費の条件を確認してください");
+    draft.consulting = { ...base.consulting, ...saved.consulting, fiscalYear: master.fiscalYear,
+      costs: { ...base.consulting.costs, ...saved.consulting?.costs },
+      options: { ...base.consulting.options, ...saved.consulting?.options } };
+    draft.conditionMemory = normalizedConditionMemory(saved.conditionMemory);
+    draft.workflowState = normalizedWorkflowState(saved.workflowState);
+    draft.report = { ...defaultReportSettings(draft.date), ...saved.report, sections: { ...base.report.sections, ...saved.report?.sections } };
+    if ([draft.projectName, draft.memo, draft.date, draft.report.clientName, draft.report.companyName].some(value => typeof value !== "string") ||
+        [draft.options, draft.consulting.options].some(options => !(options.taxRate >= 0 && options.taxRate <= 1)) ||
+        [draft.costs, draft.consulting.costs].some(group => Object.values(group).some(value => !(Number.isFinite(Number(value)) && value >= 0)))) throw new Error("基本情報、税率または費用が不正です");
+    for (const lines of [draft.lines, draft.consulting.lines, draft.consulting.additionalCosts || []]) {
+      const ids = new Set();
+      for (const [index, line] of lines.entries()) {
+        if (!line || typeof line !== "object" || Array.isArray(line)) throw new Error("明細の形式を確認してください");
+        line.id = String(line.id || "restored-" + index);
+        if (ids.has(line.id)) throw new Error("明細の識別子が重複しています");
+        ids.add(line.id);
+      }
+    }
+    draft.lines = draft.lines.map(line => {
+      if (!line.code || typeof line.code !== "string") throw new Error("作業コードがありません");
+      const item = master.workItems.find(entry => entry.code === line.code);
+      if (!item || line.unavailable) return line;
+      const quantity = line.inputPending ? null : validatedQuantity(line.quantity, item, master);
+      return { ...migrateSurveyLineToMaster(line, item, item), quantity, inputPending: quantity == null };
+    });
+    delete draft.customMaster;
+    return draft;
+  }
+
   function loadSavedEstimate() {
     try {
-      const saved = JSON.parse(localStorage.getItem(ESTIMATE_KEY) || "null");
-      if (saved && Array.isArray(saved.lines)) {
-        if (localStorage.getItem(ISSUER_PROFILE_KEY) === null && issuerProfileFields.some((field) => String(saved.report?.[field] || "").trim())) {
-          persistIssuerProfile(saved.report);
-        }
-        if (saved.masterId === legacyMlitMasterId || saved.masterId === "r8-tokushima-2026") saved.masterId = "standard-r8-2026";
-        if (!masters.some((master) => master.id === saved.masterId)) {
-          const savedYear = num(saved.masterId?.match(/-(20\d{2})$/)?.[1]);
-          saved.masterId = masters.find((master) => master.fiscalYear === savedYear && master.jurisdictionCode === "mlit")?.id || defaultMasterId;
-        }
-        const normalized = Object.assign(emptyEstimate(), saved);
-        normalized.submissionJurisdictionCode = normalizeSubmissionJurisdictionCode(saved.submissionJurisdictionCode);
-        normalized.projectInfo = Object.assign(defaultProjectInfo(), saved.projectInfo || {});
-        normalized.caseFile = Object.assign(defaultCaseFile(), saved.caseFile || {});
-        normalized.caseFile.sources = Array.isArray(saved.caseFile?.sources) ? saved.caseFile.sources : [];
-        normalized.costs = Object.assign(emptyEstimate().costs, saved.costs || {});
-        normalized.options = Object.assign(emptyEstimate().options, saved.options || {});
-        normalized.consulting = Object.assign(defaultConsultingState(), saved.consulting || {});
-        normalized.consulting.fiscalYear = Number(masters.find((master) => master.id === normalized.masterId)?.fiscalYear || normalized.consulting.fiscalYear);
-        normalized.consulting.lines = Array.isArray(saved.consulting?.lines) ? saved.consulting.lines : [];
-        normalized.consulting.costs = Object.assign(defaultConsultingState().costs, saved.consulting?.costs || {});
-        normalized.consulting.options = Object.assign(defaultConsultingState().options, saved.consulting?.options || {});
-        normalized.conditionMemory = normalizedConditionMemory(saved.conditionMemory);
-        normalized.workflowState = normalizedWorkflowState(saved.workflowState);
-        normalized.report = Object.assign(defaultReportSettings(normalized.date), saved.report || {});
-        normalized.report.sections = Object.assign(defaultReportSettings().sections, saved.report?.sections || {});
-        return normalized;
-      }
-    } catch (_) { /* use new estimate */ }
-    return null;
+      const saved = readData(localStorage.getItem(ESTIMATE_KEY) || "null");
+      if (!saved) return null;
+      if (localStorage.getItem(ISSUER_PROFILE_KEY) === null && issuerProfileFields.some((field) => String(saved.report?.[field] || "").trim())) persistIssuerProfile(saved.report);
+      return normalizeDraft(saved);
+    } catch (error) {
+      document.addEventListener("DOMContentLoaded", () => showToast("自動保存を復元できません。" + error.message), { once: true });
+      return null;
+    }
   }
 
   function hasDraftContent(draft) {
     if (!draft) return false;
     const hasConditionMemory = JSON.stringify(normalizedConditionMemory(draft.conditionMemory)) !== JSON.stringify(defaultConditionMemory());
-    const hasWorkflowSelection = JSON.stringify(normalizedWorkflowState(draft.workflowState)) !== JSON.stringify(defaultWorkflowState());
+    const workflow = normalizedWorkflowState(draft.workflowState);
+    const hasWorkflowSelection = workflow.survey.keyword !== "all" || workflow.survey.category ||
+      Object.values(workflow.consulting.keywords).some(keyword => keyword !== "all") ||
+      JSON.stringify(workflow.documentImport) !== JSON.stringify(defaultWorkflowState().documentImport);
+    const base = emptyEstimate();
+    const changed = (group, defaults) => Object.keys(defaults).some(key => JSON.stringify(group?.[key]) !== JSON.stringify(defaults[key]));
+    const extra = draft.consulting?.options;
     return Boolean(
+      extra?.computerUseManual || (extra?.geologySafety?.mode && extra.geologySafety.mode !== "none") ||
+      draft.masterId !== base.masterId || draft.consulting?.additionalCosts?.length || changed(draft.options, base.options) ||
+      changed(draft.consulting?.options, base.consulting.options) || changed(draft.report, base.report) ||
       draft.projectName?.trim() || draft.memo?.trim() || Object.values(draft.projectInfo || {}).some((value) => String(value || "").trim()) || draft.caseFile?.sources?.length || draft.lines?.length ||
       draft.consulting?.lines?.length || Object.values(draft.consulting?.costs || {}).some((value) => num(value) !== 0) ||
       Object.values(draft.costs || {}).some((value) => num(value) !== 0) || hasConditionMemory || hasWorkflowSelection
@@ -572,10 +641,17 @@
   }
 
   function persistEstimate() {
-    const payload = Object.assign({}, estimate, { autosavedAt: new Date().toISOString() });
-    localStorage.setItem(ESTIMATE_KEY, JSON.stringify(payload));
+    const payload = Object.assign({}, estimate, { masterVersion: activeMaster().masterVersion, autosavedAt: new Date().toISOString() });
+    clearTimeout(saveTimer);
+    try { localStorage.setItem(ESTIMATE_KEY, JSON.stringify(payload)); }
+    catch (_) {
+      sessionDirty = true;
+      $("saveState").textContent = "自動保存できません。積算書をファイルに保存してください";
+      return false;
+    }
     sessionDirty = false;
-    $("saveState").textContent = "保存済み";
+    $("saveState").textContent = "自動保存済み";
+    return true;
   }
 
   function scheduleSave() {
@@ -605,7 +681,9 @@
 
   function restoreSavedDraft() {
     if (!hasDraftContent(recoverableDraft)) return;
+    if (hasDraftContent(estimate) && !confirm("現在の入力を前回の自動保存に置き換えますか？")) return;
     estimate = clone(recoverableDraft);
+    projectChanged();
     editorMasterId = estimate.masterId;
     recoverableDraft = null;
     renderAll();
@@ -615,17 +693,69 @@
     showToast("前回の自動保存データを復元しました");
   }
 
+  function projectChanged() {
+    clearTimeout(saveTimer);
+    recentlyImportedSurveyLineIds.clear();
+    selectedSurveyQuantityKey = "";
+    $("newItemQuantity").value = "";
+    document.dispatchEvent(new CustomEvent("ezsekisan:projectchanged"));
+  }
+
   function dismissSavedDraft() {
     recoverableDraft = null;
     renderDraftRecovery();
     showToast("新規画面のまま続けます");
   }
 
+  function needsWorkArea(item) {
+    return item.applicability?.unit === "km²" && item.unit !== "km²";
+  }
+
+  function applicabilityError(item, quantity, workArea) {
+    const range = item.applicability;
+    if (!range) return "";
+    if (range.unit && range.unit !== item.unit && !needsWorkArea(item)) return "数量と適用範囲の単位が異なります。";
+    const value = needsWorkArea(item) ? Number(workArea) : quantity;
+    if (needsWorkArea(item) && (!(value > 0) || !Number.isFinite(value))) return "適用範囲を確認するため作業面積を入力してください。";
+    return (range.minimum != null && value < range.minimum) || (range.maximum != null && value > range.maximum)
+      ? "適用範囲は" + range.note + "です。" : "";
+  }
+
+  function conditionError(formula, raw) {
+    if (!formula) return "";
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return formula.label + "に0より大きい値を入力してください。";
+    if (formula.minimum != null && value < formula.minimum) return formula.label + "は" + formula.minimum + formula.unit + "以上です。";
+    if (formula.maximum != null && value > formula.maximum) return formula.label + "は" + formula.maximum + formula.unit + "以下です。";
+    return "";
+  }
+
+  function surveyLineError(line, item, master) {
+    if (!item || line.unavailable) return "選択年度に対応する作業項目がありません。";
+    if (!Number.isFinite(Number(line.correctionRate || 0))) return "手動変化率を確認してください。";
+    if (line.inputPending || validatedQuantity(line.quantity, item, master) == null) return "数量未入力";
+    const error = applicabilityError(item, line.quantity, line.workArea) || conditionError(item.conditionFormula, line.conditionValue);
+    if (error) return error;
+    for (const rule of item.correctionRules || []) {
+      const rate = line.correctionSelections?.[rule.id];
+      const values = line.correctionSelectionValues?.[rule.id];
+      const missing = isMatrixRule(rule) ? !values || matrixRuleRate(rule, values) !== rate
+        : !rule.options.some(opt => opt.rate === rate && opt.label === line.correctionSelectionLabels?.[rule.id]);
+      if (missing) return rule.label + "を選択してください。";
+    }
+    if (item.pricingMode === "manualUnitPrice" && (!(line.manualUnitPrice > 0) || !Number.isSafeInteger(Number(line.manualUnitPrice)))) return "別途算定単価に1円以上の整数を入力してください。";
+    const calculated = window.SekisanEngine.calculateItem({ ...line, masterItem: item }, master, estimate.options);
+    if (!Number.isSafeInteger(calculated.total)) return "金額が計算できる範囲を超えています。";
+    if (!(calculated.correctionFactor > 0)) return "適用係数が0以下です。手動追加率と条件を確認してください。";
+    if (calculated.total <= 0) return "金額が0円です。数量と条件を確認してください。";
+    return "";
+  }
+
   function currentResult() {
     const master = activeMaster();
     const prepared = Object.assign({}, estimate, {
       lines: estimate.lines.map((line) => ({ ...line, masterItem: master.workItems.find((item) => item.code === line.code) }))
-        .filter((line) => line.masterItem && !line.inputPending && Number(line.quantity) > 0)
+        .filter((line) => !line.inputPending && !surveyLineError(line, line.masterItem, master))
     });
     return window.SekisanEngine.calculateEstimate(prepared, master);
   }
@@ -636,7 +766,7 @@
     $("jurisdictionSelect").innerHTML = `<option value="">提出先を選択しない</option>` + submissionJurisdictions().map((region) => `<option value="${region.code}">${h(region.name)}</option>`).join("");
     $("jurisdictionSelect").value = estimate.submissionJurisdictionCode;
     const selectableMasters = masters.slice().sort((a, b) => num(b.fiscalYear) - num(a.fiscalYear) || String(a.label).localeCompare(String(b.label), "ja"));
-    $("fiscalYearSelect").innerHTML = selectableMasters.map((master) => `<option value="${h(master.id)}">${h(eraLabel(master.fiscalYear))}｜${h(master.jurisdictionCode === "mlit" ? "国土交通省・全国標準" : master.label)}</option>`).join("");
+    $("fiscalYearSelect").innerHTML = selectableMasters.map((master) => `<option value="${h(master.id)}">${h(eraLabel(master.fiscalYear))}｜${h(master.verificationStatus === "standard-reference" ? "国土交通省・全国標準" : "編集版・" + master.label)}</option>`).join("");
     $("fiscalYearSelect").value = active.id;
     const editorMasters = masters;
     if (!editorMasters.some((master) => master.id === editorMasterId)) editorMasterId = active.id;
@@ -655,7 +785,7 @@
     const keywordItems = surveyItemsForKeyword(scopedItems);
     const categories = [...new Set(keywordItems.map((item) => item.category))];
     const savedCategory = workflowState().survey.category;
-    const previous = $("categorySelect").value || savedCategory;
+    const previous = savedCategory;
     $("categorySelect").innerHTML = (categories.length > 1 ? `<option value="">すべての作業区分</option>` : "") + categories.map((category) => `<option>${h(category)}</option>`).join("");
     $("categorySelect").value = categories.includes(previous) ? previous : (categories.length === 1 ? categories[0] : "");
     workflowState().survey.category = $("categorySelect").value;
@@ -693,8 +823,8 @@
     selectedSurveyQuantityKey = quantityKey;
     applyQuantityInputRule($("newItemQuantity"), item);
     const qRule = quantityRule(item);
-    const standard = window.SekisanEngine.calculateItem({ masterItem: item, quantity: item.standardQuantity, correctionRate: 0, conditionValue: item.conditionFormula?.default }, activeMaster(), {});
-    $("selectedItemMeta").innerHTML = `<strong>${h(item.name)}</strong><span>標準単位：${numberFormat.format(item.standardQuantity)} ${h(item.unit)}／数量入力：${h(quantityLabel(qRule))}</span><small>${h(regulationPathForItem(item))}</small><small>標準直接費 ${yen.format(standard.standardDirect)} ÷ ${numberFormat.format(item.standardQuantity)} ${h(item.unit)} → 1${h(item.unit)}当り ${yen.format(standard.standardUnitPrice)}</small>`;
+    const standard = window.SekisanEngine.calculateItem({ masterItem: item, quantity: item.standardQuantity, correctionRate: 0, conditionValue: item.conditionFormula?.default }, activeMaster(), estimate.options);
+    $("selectedItemMeta").innerHTML = `<strong>${h(item.name)}</strong><span>標準単位：${numberFormat.format(item.standardQuantity)} ${h(item.unit)}／数量入力：${h(quantityLabel(qRule))}</span><small>${h(regulationPathForItem(item))}</small><small>${item.pricingMode === "manualUnitPrice" ? "追加後に明細の入力単価欄で金額を入力してください。" : `標準直接費 ${yen.format(standard.standardDirect)}${standard.totalUnitPrice != null && standard.standardPrecision ? " ＋ 標準精度管理費 " + yen.format(standard.standardPrecision) : ""} → ${numberFormat.format(standard.priceQuantity)}${h(item.unit)}当り ${yen.format(standard.totalUnitPrice ?? standard.standardUnitPrice)}（補正前）`}</small>`;
     renderSurveyConditionFields(item);
     updateSurveyAddState(item);
     renderSelectedSurveySources(item);
@@ -718,7 +848,7 @@
 
   function matrixRuleRate(rule, values) {
     const value = rule.rates?.[matrixRuleKey(rule, values)];
-    return Number.isFinite(Number(value)) ? Number(value) : null;
+    return Number.isFinite(value) ? value : null;
   }
 
   function matrixRuleLabel(rule, values) {
@@ -742,6 +872,7 @@
     const applicability = item.applicability
       ? `<details class="consulting-applicability"><summary>適用範囲</summary><ol><li>${h(item.applicability.note)}</li></ol></details>`
       : "";
+    const areaInput = needsWorkArea(item) ? '<label class="field"><span>作業面積（km²）</span><input type="number" id="surveyWorkArea" min="0" step=".001" placeholder="適用範囲の確認用"></label>' : "";
     const conditionInput = item.conditionFormula
       ? `<label class="field"><span>${h(item.conditionFormula.label)}（${h(item.conditionFormula.unit)}）</span><input id="surveyConditionValue" type="number" min="0" step="0.1" inputmode="decimal" value="${h(item.conditionFormula.default)}"><small>${h(item.conditionFormula.note || "入力値から規定の補正係数を自動計算します。")}</small></label>`
       : "";
@@ -752,6 +883,7 @@
       return `<div class="survey-matrix-field"><strong>${h(rule.label)}</strong><div class="survey-matrix-grid">${dimensions}</div>${rule.note ? `<small>${h(rule.note)}</small>` : ""}</div>`;
     }).join("");
     const formulas = [];
+    if (item.correctionRules?.some(rule => rule.id === "curves")) formulas.push("1km当たりの曲線数は（単曲線数＋クロソイド数×2）÷延長kmを整数に四捨五入します。");
     if (item.conditionFormula) formulas.push(`${item.conditionFormula.label}：補正係数＝${item.conditionFormula.a}×入力値${item.conditionFormula.b >= 0 ? "+" : ""}${item.conditionFormula.b}`);
     if (item.quantityFormula?.note) formulas.push(item.quantityFormula.note);
     const formulaDetails = formulas.length ? `<details class="consulting-formula-list"><summary>基準書の補正式・数量式</summary><ol>${formulas.map((formula) => `<li>${h(formula)}</li>`).join("")}</ol></details>` : "";
@@ -759,7 +891,7 @@
     const noConditions = !applicability && !conditionInput && !correctionInputs && !formulaDetails
       ? "<p>この作業項目に選択が必要な適用条件・補正はありません。</p>"
       : "";
-    $("surveyConditionFields").innerHTML = `<fieldset><legend>測量積算基準の適用範囲・条件表・補正</legend>${conditionInput}${correctionInputs}${applicability}${formulaDetails}${manualNote}${noConditions}</fieldset>`;
+    $("surveyConditionFields").innerHTML = `<fieldset><legend>測量積算基準の適用範囲・条件表・補正</legend>${areaInput}${conditionInput}${correctionInputs}${applicability}${formulaDetails}${manualNote}${noConditions}</fieldset>`;
     applySurveyConditionMemory(item);
   }
 
@@ -825,10 +957,11 @@
   function surveyPresetValidation(item = activeMaster().workItems.find((entry) => entry.code === $("itemSelect").value)) {
     if (!item) return { valid: false, reason: "作業項目を選択してください。", focusSelector: "#itemSelect" };
     if (String($("newItemQuantity").value || "").trim() === "") return { valid: false, reason: "積算数量を入力してください。", focusSelector: "#newItemQuantity" };
-    const quantity = window.SekisanEngine.normalizeQuantity($("newItemQuantity").value, item, activeMaster());
+    const quantity = validatedQuantity($("newItemQuantity").value, item);
     if (!(quantity > 0)) return { valid: false, reason: "積算数量は0より大きい値を入力してください。", focusSelector: "#newItemQuantity" };
-    if (item.applicability?.minimum != null && quantity < Number(item.applicability.minimum)) return { valid: false, reason: `適用範囲は${item.applicability.note}です。`, focusSelector: "#newItemQuantity" };
-    if (item.applicability?.maximum != null && quantity > Number(item.applicability.maximum)) return { valid: false, reason: `適用範囲は${item.applicability.note}です。`, focusSelector: "#newItemQuantity" };
+    const area = $("surveyWorkArea")?.value;
+    const rangeError = applicabilityError(item, quantity, area);
+    if (rangeError) return { valid: false, reason: rangeError, focusSelector: needsWorkArea(item) ? "#surveyWorkArea" : "#newItemQuantity" };
     const correctionSelections = {};
     const correctionSelectionLabels = {};
     const correctionSelectionValues = {};
@@ -851,8 +984,9 @@
     }
     const conditionInput = $("surveyConditionFields").querySelector("#surveyConditionValue");
     const conditionValue = conditionInput ? Number(conditionInput.value) : item.conditionFormula?.default;
-    if (conditionInput && (!Number.isFinite(conditionValue) || conditionValue < 0)) return { valid: false, reason: `${item.conditionFormula.label}を入力してください。`, focusSelector: "#surveyConditionValue" };
-    return { valid: true, reason: "必要な数量・条件が入力済みです。追加できます。", quantity, correctionSelections, correctionSelectionLabels, correctionSelectionValues, conditionValue };
+    const valueError = conditionError(item.conditionFormula, conditionValue);
+    if (valueError) return { valid: false, reason: valueError, focusSelector: "#surveyConditionValue" };
+    return { valid: true, reason: "必要な数量・条件が入力済みです。追加できます。", quantity, workArea: area ? Number(area) : undefined, correctionSelections, correctionSelectionLabels, correctionSelectionValues, conditionValue };
   }
 
   function setAddButtonValidationState(button, validation) {
@@ -890,83 +1024,97 @@
       return `<option value="${entry.rate}">${h(entry.name)}（${percent}%）</option>`;
     }).join("");
     $("safetyRate").value = String(current);
-    if ($("safetyRate").selectedIndex < 0) $("safetyRate").value = "0";
+    if ($("safetyRate").selectedIndex < 0) {
+      $("safetyRate").add(new Option("以前の設定 " + enginePercent(current) + "%（要確認）", String(current)));
+      $("safetyRate").value = String(current);
+    }
   }
 
   function renderCorrectionRule(rule, line) {
     if (isMatrixRule(rule)) {
-      const values = matrixRuleValues(rule, line.correctionSelectionValues?.[rule.id]);
+      const values = line.correctionSelectionValues?.[rule.id] || {};
       const dimensions = rule.dimensions.map((dimension) => {
         const choices = (dimension.options || []).map((option) => `<option value="${h(option.value)}" ${String(option.value) === values[dimension.id] ? "selected" : ""}>${h(option.label)}</option>`).join("");
-        return `<label class="mini-field">${h(dimension.label)} <select class="line-rule-matrix" data-rule="${h(rule.id)}" data-dimension="${h(dimension.id)}">${choices}</select></label>`;
+        return `<label class="mini-field">${h(dimension.label)} <select class="line-rule-matrix" data-rule="${h(rule.id)}" data-dimension="${h(dimension.id)}"><option disabled value="" ${!values[dimension.id] ? "selected" : ""}>選択してください</option>${choices}</select></label>`;
       }).join("");
       return `<div class="line-matrix-rule"><strong>${h(rule.label)}</strong>${dimensions}</div>`;
     }
-    const current = num(line.correctionSelections?.[rule.id]);
+    const current = line.correctionSelections?.[rule.id];
     const savedLabel = normalizedConditionLabel(line.correctionSelectionLabels?.[rule.id]);
     const exactIndex = savedLabel ? rule.options.findIndex((option) => normalizedConditionLabel(option.label) === savedLabel) : -1;
-    const selectedIndex = exactIndex >= 0 ? exactIndex : Math.max(0, rule.options.findIndex((option) => option.rate === current));
-    const choices = rule.options.map((option, index) => `<option value="${index}" data-rate="${h(option.rate)}" data-condition-label="${h(option.label)}" ${index === selectedIndex ? "selected" : ""}>${h(option.label)}（${option.rate >= 0 ? "+" : ""}${(option.rate * 100).toFixed(0)}%）</option>`).join("");
-    return `<label class="mini-field">${h(rule.label)} <select class="line-rule" data-rule="${h(rule.id)}">${choices}</select></label>`;
+    const selectedIndex = exactIndex >= 0 && rule.options[exactIndex].rate === current ? exactIndex : -1;
+    const choices = rule.options.map((option, index) => `<option value="${index}" data-rate="${h(option.rate)}" data-condition-label="${h(option.label)}" ${index === selectedIndex ? "selected" : ""}>${h(option.label)}（${option.rate >= 0 ? "+" : ""}${h(enginePercent(option.rate))}%）</option>`).join("");
+    return `<label class="mini-field">${h(rule.label)} <select class="line-rule" data-rule="${h(rule.id)}"><option value="" disabled ${selectedIndex < 0 ? "selected" : ""}>選択してください</option>${choices}</select></label>`;
   }
 
   function renderLines(result) {
     const master = activeMaster();
-    const visibleLines = result.lines;
-    const pendingHtml = estimate.lines.filter((line) => line.inputPending).map((line) => {
+    const byId = new Map(result.lines.map(entry => [entry.id, entry]));
+    const rows = estimate.lines.map((line) => {
+      const calculated = byId.get(line.id);
       const item = master.workItems.find((entry) => entry.code === line.code);
-      if (!item) return "";
+      if (!item || line.unavailable) {
+        const info = line.unavailable || {};
+        return `<tr class="pending-input-row" data-line-id="${h(line.id)}"><td colspan="6"><b>${h(info.name || line.code)}</b> ${h(line.quantity)} ${h(info.unit)}
+          <span class="pending-input-label">選択中の年度・単価セットでは計算対象外です。${h(info.masterLabel || "元の単価セット")}に戻すと再確認できます。</span></td>
+          <td><button type="button" class="delete-line" aria-label="対象外の明細を削除">×</button></td></tr>`;
+      }
       const qRule = quantityRule(item, master);
       const itemEditorOptions = surveyItemsForScope(master).map((candidate) => `<option value="${h(candidate.code)}" ${candidate.code === line.code ? "selected" : ""}>${h(candidate.code)}｜${h(candidate.name)}</option>`).join("");
-      const importSource = line.importSource ? `<small>資料取込：${h(line.importSource.fileName || "PDF")} p.${h(line.importSource.page || 1)}／${line.importSource.method === "ocr" ? "OCR" : "文字抽出"}／要原文照合</small>` : "";
-      return `<tr data-line-id="${h(line.id)}" class="pending-input-row ${recentlyImportedSurveyLineIds.has(line.id) ? "recently-imported-line" : ""}">
-        <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select><span class="item-code">クリックして作業項目を変更</span>${importSource}<span class="pending-input-label">数量未入力（計算対象外）</span></td>
-        <td><input class="table-input line-quantity" type="number" min="${qRule.min}" step="${qRule.step}" inputmode="${qRule.integer ? "numeric" : "decimal"}" data-quantity-decimals="${qRule.decimals}" aria-description="${h(item.unit)}は${h(quantityLabel(qRule))}" value="" placeholder="未入力"><span> ${h(item.unit)}</span><small>${h(quantityLabel(qRule))}</small></td>
-        <td><small>数量を入力すると計算を開始します。</small></td><td>—</td><td>—</td><td>—</td>
-        <td class="no-print"><button class="delete-line" type="button" title="削除" aria-label="${h(item.name)}を削除">×</button></td>
-      </tr>`;
-    }).join("");
-    const calculatedHtml = visibleLines.map((calculated) => {
-      const line = estimate.lines.find((entry) => entry.id === calculated.id);
-      const item = master.workItems.find((entry) => entry.code === calculated.code);
-      const qRule = quantityRule(item, master);
-      const itemEditorOptions = surveyItemsForScope(master).map((candidate) => `<option value="${h(candidate.code)}" ${candidate.code === line.code ? "selected" : ""}>${h(candidate.code)}｜${h(candidate.name)}</option>`).join("");
-      line.quantity = calculated.quantity;
-      const outside = item.applicability && ((Number.isFinite(item.applicability.minimum) && calculated.quantity < item.applicability.minimum) || (Number.isFinite(item.applicability.maximum) && calculated.quantity > item.applicability.maximum));
-      const conditionInput = item.conditionFormula ? `<label class="mini-field">${h(item.conditionFormula.label)} <input class="table-input line-condition" type="number" min="0" step=".1" value="${h(line.conditionValue ?? item.conditionFormula.default)}">${h(item.conditionFormula.unit)}</label><small>${h(item.conditionFormula.note)}</small>` : "";
+      const areaInput = needsWorkArea(item) ? `<label class="mini-field">作業面積（km²）<input type="number" min="0" step=".001" class="table-input line-area" value="${h(line.workArea ?? "")}"></label>` : "";
+      const conditionInput = areaInput + (item.conditionFormula ? `<label class="mini-field">${h(item.conditionFormula.label)} <input class="table-input line-condition" type="number" min="0" step=".1" value="${h(line.conditionValue ?? "")}">${h(item.conditionFormula.unit)}</label><small>${h(item.conditionFormula.note)}</small>` : "");
       const rulesInput = (item.correctionRules || []).map((rule) => renderCorrectionRule(rule, line)).join("");
-      const precisionInput = item.precisionRateOptions ? `<label class="mini-field">精度係数 <select class="line-precision">${item.precisionRateOptions.map((option) => `<option value="${option.rate}" ${num(line.precisionRate, item.precisionRate) === option.rate ? "selected" : ""}>${h(option.label)} ${(option.rate * 100).toFixed(0)}%</option>`).join("")}</select></label>` : `<small>精度係数：${item.precisionEligible ? `${(calculated.precisionRate * 100).toFixed(0)}%` : "対象外"}</small>`;
-      const priceCell = item.pricingMode === "manualUnitPrice" ? `<label class="mini-field">入力単価 <input class="table-input line-manual-price" type="number" min="0" step="1" value="${h(line.manualUnitPrice || 0)}">円</label>` : `<strong>${yen.format(calculated.unitPrice)}</strong><small>1${h(item.unit)}当り</small>`;
+      const precisionInput = item.precisionRateOptions ? `<label class="mini-field">精度係数 <select class="line-precision">${item.precisionRateOptions.map((option) => `<option value="${option.rate}" ${num(line.precisionRate, item.precisionRate) === option.rate ? "selected" : ""}>${h(option.label)} ${(option.rate * 100).toFixed(0)}%</option>`).join("")}</select></label>` : `<small>精度係数：${item.precisionEligible ? `${(num(calculated?.precisionRate, item.precisionRate) * 100).toFixed(0)}%` : item.manualCostRequired ? "別途計上" : "対象外"}</small>`;
+      const priceCell = item.pricingMode === "manualUnitPrice" ? `<label class="mini-field">入力単価 <input class="table-input line-manual-price" type="number" min="0" step="1" value="${h(line.manualUnitPrice || "")}">円</label>` : `<strong>${yen.format(calculated?.totalUnitPrice ?? calculated?.unitPrice ?? 0)}</strong><small>${numberFormat.format(calculated?.priceQuantity || 1)}${h(item.unit)}当り${calculated?.totalUnitPrice != null && calculated?.precision ? "（精度込）" : ""}</small>`;
+      const manualInput = `<label class="mini-field">手動追加 <span class="percent-wrap"><input class="table-input line-correction" type="number" step=".1" value="${h(enginePercent(line.correctionRate))}"><span>%</span></span></label>`;
+      if (!calculated) {
+        const reason = surveyLineError(line, item, master);
+        const message = reason === "数量未入力" ? "数量未入力（計算対象外）" : reason + "（計算対象外）";
+        return `<tr data-line-id="${h(line.id)}" class="pending-input-row ${recentlyImportedSurveyLineIds.has(line.id) ? "recently-imported-line" : ""}">
+          <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select>
+          ${line.importSource ? `<small>資料取込：${h(line.importSource.fileName)} p.${h(line.importSource.page)}</small>` : ""}
+          <span class="pending-input-label">${h(message)}</span></td>
+          <td><input class="table-input line-quantity" aria-label="積算数量" type="number" min="${qRule.min}" step="${qRule.step}" inputmode="${qRule.integer ? "numeric" : "decimal"}" value="${h(line.quantity ?? "")}" placeholder="未入力"> ${h(item.unit)}<small>${h(quantityLabel(qRule))}</small></td>
+          <td>${conditionInput}${rulesInput}${manualInput}</td><td>${item.pricingMode === "manualUnitPrice" ? priceCell : "—"}</td><td>—</td><td>—</td>
+          <td class="no-print"><button class="delete-line" type="button" aria-label="${h(item.name)}を削除">×</button></td></tr>`;
+      }
       const linearPricing = !item.quantityFormula && !item.expenseFormula && item.pricingMode !== "manualUnitPrice";
       const directFormula = linearPricing
-        ? `${yen.format(calculated.unitPrice)} × ${numberFormat.format(calculated.quantity)}${h(item.unit)}`
+        ? `${yen.format(calculated.totalUnitPrice ?? calculated.unitPrice)} × ${numberFormat.format(calculated.appliedQuantity)}${h(item.unit)}${calculated.priceQuantity > 1 ? " ÷ " + numberFormat.format(calculated.priceQuantity) + h(item.unit) : ""}`
         : item.pricingMode === "manualUnitPrice" ? "入力単価 × 数量" : "規定の数量補正式で算定";
       const unitAudit = item.pricingMode === "manualUnitPrice"
         ? `<p><b>入力した1${h(item.unit)}当り単価</b>${yen.format(calculated.unitPrice)}</p>`
-        : `<p><b>補正後の1${h(item.unit)}当り</b>${yen.format(calculated.rawUnitPrice)} → ${yen.format(calculated.unitPrice)}（${estimate.options.useFourSignificantDigits === false ? "円未満切捨て" : "有効4桁止め"}）</p>`;
+        : `<p><b>補正後の${numberFormat.format(calculated.priceQuantity)}${h(item.unit)}当り</b>${yen.format(calculated.rawTotalUnitPrice ?? calculated.rawUnitPrice)} → ${yen.format(calculated.totalUnitPrice ?? calculated.unitPrice)}（${estimate.options.useFourSignificantDigits === false ? "円未満切捨て" : "有効4桁止め"}）</p>`;
       const auditDetail = `<details class="calc-detail"><summary>計算根拠を見る</summary><div class="calc-detail-body">
         <p><b>標準直接人件費</b>${yen.format(calculated.standardLabor)}</p>
         <p><b>標準機械経費</b>${yen.format(calculated.standardMachine)}</p>
         <p><b>標準通信運搬費</b>${yen.format(calculated.standardCommunication)}</p>
         <p><b>標準材料費</b>${yen.format(calculated.standardMaterial)}</p>
         <p class="calc-total"><b>標準 ${numberFormat.format(item.standardQuantity)}${h(item.unit)} の直接費</b>${yen.format(calculated.standardDirect)}</p>
+        ${calculated.quantity !== calculated.appliedQuantity ? "<p><b>計算上限を適用</b>" + h(calculated.appliedQuantity) + h(item.unit) + "</p>" : ""}
+        ${item.conditionFormula && calculated.appliedConditionValue !== Number(line.conditionValue) ? "<p><b>補正に使う幅の上限</b>" + h(calculated.appliedConditionValue) + h(item.conditionFormula.unit) + "</p>" : ""}
+        ${calculated.totalUnitPrice != null ? `<p><b>標準精度管理費</b>${yen.format(calculated.standardPrecision)}</p>` : ""}
         ${unitAudit}
+        ${calculated.totalUnitPrice != null ? `
+        <p><b>精度管理費を含む金額</b>${directFormula} ＝ ${yen.format(calculated.total)}</p>
+        <p><b>うち精度管理費</b>${yen.format(calculated.standardPrecision)} × ${calculated.correctionFactor} × ${calculated.appliedQuantity} ÷ ${calculated.standardQuantity} ＝ ${yen.format(calculated.precision)}</p>
+        <p><b>直接作業費</b>${yen.format(calculated.total)} − ${yen.format(calculated.precision)} ＝ ${yen.format(calculated.directWork)}</p>` : `
         <p><b>直接作業費</b>${directFormula} ＝ ${yen.format(calculated.directWork)}</p>
-        <p><b>精度管理費</b>(${yen.format(calculated.labor)}＋${yen.format(calculated.machine)}) × ${(calculated.precisionRate * 100).toFixed(0)}% ＝ ${yen.format(calculated.precision)}</p>
-        <p class="calc-source">${(() => { const source = (master.sourceLinks || []).find((entry) => typeof entry === "object" && String(entry.label || "").includes("第1編 測量業務")) || (master.sourceLinks || [])[0]; const label = source?.label || "国土交通省 標準積算基準書 第1編 測量業務"; const pageText = item.source?.standardPage ? `p.${h(item.source.standardPage)}${item.source.ratioPage ? `／直接経費率 p.${h(item.source.ratioPage)}` : ""}` : "現行全編の項目別ページ未対応"; return source?.url && /^https:\/\//i.test(source.url) ? `出典：<a href="${h(source.url)}" target="_blank" rel="noopener noreferrer">${h(label)}</a> ${pageText}` : `出典：${h(label)} ${pageText}`; })()}</p>
+        <p><b>精度管理費</b>(${yen.format(calculated.precisionLabor)}＋${yen.format(calculated.precisionMachine)}) × ${(calculated.precisionRate * 100).toFixed(0)}% ＝ ${yen.format(calculated.precision)}</p>`}
+        <p class="calc-source">${(() => { const source = item.source?.url ? item.source : (master.sourceLinks || []).find((entry) => typeof entry === "object" && String(entry.label || "").includes("第1編 測量業務")) || (master.sourceLinks || [])[0]; const label = source?.label || "国土交通省 標準積算基準書 第1編 測量業務"; const pageText = item.source?.standardPage ? `p.${h(item.source.standardPage)}${item.source.ratioPage ? `／直接経費率 p.${h(item.source.ratioPage)}` : ""}` : "現行全編の項目別ページ未対応"; return source?.url && /^https:\/\//i.test(source.url) ? `出典：<a href="${h(source.url)}" target="_blank" rel="noopener noreferrer">${h(label)}</a> ${pageText}` : `出典：${h(label)} ${pageText}`; })()}</p>
       </div></details>`;
       const importSource = line.importSource ? `<small>資料取込：${h(line.importSource.fileName || "貼付け原文")} p.${h(line.importSource.page || 1)}／${line.importSource.method === "ocr" ? "OCR" : "文字抽出"}／要原文照合</small>` : "";
       return `<tr data-line-id="${h(line.id)}" class="${recentlyImportedSurveyLineIds.has(line.id) ? "recently-imported-line" : ""}">
-        <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select><span class="item-code">クリックして作業項目を変更 ｜ 標準歩掛 ${numberFormat.format(item.standardQuantity)} ${h(item.unit)} 一式＝${yen.format(calculated.standardDirect)}</span>${importSource}${precisionInput}${outside ? `<span class="limit-warning">適用範囲外：${h(item.applicability.note)}</span>` : ""}${item.manualCostNote ? `<span class="limit-warning">${h(item.manualCostNote)}</span>` : ""}${auditDetail}</td>
+        <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select><span class="item-code">クリックして作業項目を変更 ｜ 標準歩掛 ${numberFormat.format(item.standardQuantity)} ${h(item.unit)} 一式＝${yen.format(calculated.standardDirect)}</span>${importSource}${precisionInput}${item.manualCostNote ? `<span class="limit-warning">${h(item.manualCostNote)}</span>` : ""}${auditDetail}</td>
         <td><input class="table-input line-quantity" type="number" min="${qRule.min}" step="${qRule.step}" inputmode="${qRule.integer ? "numeric" : "decimal"}" data-quantity-decimals="${qRule.decimals}" aria-description="${h(item.unit)}は${h(quantityLabel(qRule))}" value="${h(calculated.quantity)}"><span> ${h(item.unit)}</span><small>${h(quantityLabel(qRule))}</small></td>
-        <td>${conditionInput}${rulesInput}<label class="mini-field">手動追加 <span class="percent-wrap"><input class="table-input line-correction" type="number" step=".1" value="${h(num(line.correctionRate) * 100)}"><span>%</span></span></label><small>規定変化率 ${(calculated.ruleCorrectionRate * 100).toFixed(1)}%／適用係数 ${calculated.correctionFactor.toFixed(2)}</small>${item.quantityFormula ? `<small>${h(item.quantityFormula.note)}／数量係数 ${calculated.quantityFactor.toFixed(2)}</small>` : ""}</td>
+        <td>${conditionInput}${rulesInput}${manualInput}<small>規定変化率 ${(calculated.ruleCorrectionRate * 100).toFixed(1)}%／適用係数 ${calculated.correctionFactor.toFixed(2)}</small>${item.quantityFormula ? `<small>${h(item.quantityFormula.note)}／数量係数 ${calculated.quantityFactor.toFixed(2)}</small>` : ""}</td>
         <td>${priceCell}</td>
-        <td><strong>${yen.format(calculated.directWork)}</strong><small>${directFormula}</small></td>
+        <td><strong>${yen.format(calculated.directWork)}</strong><small>${calculated.totalUnitPrice != null && calculated.precision ? "精度管理費込 " + yen.format(calculated.total) : directFormula}</small></td>
         <td>${yen.format(calculated.precision)}</td>
         <td class="no-print"><button class="delete-line" type="button" title="削除" aria-label="${h(calculated.name)}を削除">×</button></td>
       </tr>`;
     }).join("");
-    $("lineTableBody").innerHTML = pendingHtml + calculatedHtml;
+    $("lineTableBody").innerHTML = rows;
     $("emptyState").classList.toggle("hidden", estimate.lines.length > 0);
   }
 
@@ -978,10 +1126,13 @@
       ["機械経費", t.machine],
       ["通信運搬費", t.communication],
       ["材料費", t.material],
+      ...(t.roundingAdjustment ? [["単価の端数調整", t.roundingAdjustment]] : []),
       ["直接作業費", t.directWork],
       ["精度管理費", t.precision],
       ["電子成果品作成費", t.electronic],
       ["旅費交通費", t.travel],
+      ...(t.lodging ? [["宿泊費・宿泊手当", t.lodging]] : []),
+      ...(t.registration ? [["登記手数料", t.registration]] : []),
       ["その他の直接測量費", t.roundtrip + t.baseCost + t.other + t.inspection],
       ["安全費", t.safety],
       ["直接測量費", t.directMeasurement, true],
@@ -991,30 +1142,35 @@
     ];
     $("summaryList").innerHTML = rows.map(([label, value, emphasis]) => `<div${emphasis ? ' class="summary-emphasis"' : ""}><dt>${h(label)}</dt><dd>${yen.format(value)}</dd></div>`).join("");
     $("overheadRateDisplay").textContent = t.overheadBase > 0 ? `${t.overheadRate.toFixed(1)}%` : "—";
+    const travel = document.querySelector('[data-cost="travel"]');
+    const automatic = t.travelMode !== "manual";
+    $("lodgingField").hidden = t.travelMode !== "lodging";
+    $("travelLabel").textContent = automatic ? "旅費交通費（自動計算・円）" : "旅費交通費（実費積上げ・円）";
+    if (automatic || travel.disabled) travel.value = automatic ? t.travel : estimate.costs.travel || "";
+    travel.disabled = automatic;
     renderValidation(result);
   }
 
   function validationIssues(result) {
     const issues = [];
+    if (!activeMaster().safetyRates.some(entry => entry.rate === result.totals.safetyRate)) issues.push({ severity:"warn", text:"以前の安全費率を引き継いでいます。選択中の単価セットの安全費率を確認してください。" });
+    if (result.totals.travelMode === "lodging" && !result.totals.lodging) issues.push({ severity: "warn", text: "宿泊費と宿泊手当が未計上です。旅費率に含まれないため金額を確認してください。" });
+    if (result.totals.adjustmentSkipped) issues.push({ severity: "warn", text: priceRoundingLabel() + "止めの調整額が諸経費を超えるため、調整前の金額を表示しています。" });
     const master = activeMaster();
+    if (master.scopeStatus === "user-custom" && master.jurisdictionCode === "mlit" &&
+        !masters.some(entry => entry.bundled && entry.masterVersion === master.masterVersion)) {
+      issues.push({ severity: "warn", text: "編集版の歩掛・条件表が現在の全国標準と異なる可能性があります。年度と単価セットを確認してください。" });
+    }
     if (master.verificationStatus === "standard-reference") issues.push({ severity: "warn", text: "全国標準単価セットです。地域条件、普通作業員単価、材料・市場・機械単価、補正、適用通知を発注図書で確認してください。" });
     else if (master.verificationStatus === "official-reference") issues.push({ severity: "warn", text: "国土交通省の公開基準参照版です。地方整備局等の適用通知・特記仕様・正解積算と照合してください。" });
     else if (master.verificationStatus !== "verified") issues.push({ severity: "warn", text: "利用者作成マスターです。発注機関・年度・出典と正解積算を照合してください。" });
     if (!estimate.lines.length) issues.push({ severity: "info", text: "作業項目がまだありません。" });
-    estimate.lines.filter((line) => line.inputPending).forEach((line) => {
+    estimate.lines.forEach((line) => {
       const item = master.workItems.find((entry) => entry.code === line.code);
-      issues.push({ severity: "error", text: `${item?.name || line.code}：数量未入力のため計算対象外です。` });
-    });
-    result.lines.forEach((calculated) => {
-      const item = master.workItems.find((entry) => entry.code === calculated.code);
-      const line = estimate.lines.find((entry) => entry.id === calculated.id);
-      if (!item || !line) return;
-      if (calculated.quantity <= 0) issues.push({ severity: "error", text: `${item.name}：積算数量が0です。` });
-      if (item.applicability?.minimum != null && calculated.quantity < item.applicability.minimum) issues.push({ severity: "error", text: `${item.name}：適用下限外（${item.applicability.note}）。` });
-      if (item.applicability?.maximum != null && calculated.quantity > item.applicability.maximum) issues.push({ severity: "error", text: `${item.name}：適用上限外（${item.applicability.note}）。` });
-      if (item.pricingMode === "manualUnitPrice" && num(line.manualUnitPrice) <= 0) issues.push({ severity: "error", text: `${item.name}：別途算定単価が未入力です。` });
+      const reason = surveyLineError(line, item, master);
+      if (reason) issues.push({ severity: "error", text: (item?.name || line.unavailable?.name || line.code) + "：" + reason + "（計算対象外）" });
       else if (item.manualCostRequired) issues.push({ severity: "warn", text: `${item.name}：別途計上費・係数を原資料で確認してください。` });
-      if (Math.abs(num(line.correctionRate)) > 1e-12) issues.push({ severity: "warn", text: `${item.name}：手動変化率の根拠確認が必要です。` });
+      if (item && Math.abs(num(line.correctionRate)) > 1e-12) issues.push({ severity: "warn", text: `${item.name}：手動変化率の根拠確認が必要です。` });
     });
     return issues;
   }
@@ -1026,6 +1182,7 @@
     const hasWarning = issues.some((issue) => issue.severity === "warn");
     panel.className = `validation-panel ${hasError ? "error" : hasWarning ? "warning" : "good"}`;
     $("validationTitle").textContent = hasError ? "未確定項目があります" : hasWarning ? "確認が必要です" : estimate.lines.length ? "自動計算範囲は入力済み" : "提出前チェック";
+    issues.sort((a,b) => Number(b.severity === "error") - Number(a.severity === "error"));
     const visible = issues.slice(0, 5);
     $("validationList").innerHTML = visible.length
       ? visible.map((issue) => `<li>${h(issue.text)}</li>`).join("") + (issues.length > visible.length ? `<li>ほか${issues.length - visible.length}件</li>` : "")
@@ -1039,15 +1196,21 @@
     const projectInfo = estimate.projectInfo || (estimate.projectInfo = defaultProjectInfo());
     document.querySelectorAll(".project-info-input").forEach((input) => { input.value = projectInfo[input.dataset.projectInfo] || ""; });
     document.querySelectorAll(".cost-input").forEach((input) => { input.value = estimate.costs[input.dataset.cost] || ""; });
-    $("taxRate").value = num(estimate.options.taxRate, activeMaster().taxRate) * 100;
+    $("taxRate").value = Number((num(estimate.options.taxRate, activeMaster().taxRate) * 100).toFixed(1));
     $("useElectronic").checked = estimate.options.useElectronicDeliverable !== false;
     $("useFourDigits").checked = estimate.options.useFourSignificantDigits !== false;
     $("adjustBusinessPrice").checked = estimate.options.adjustBusinessPrice !== false;
+    $("adjustBusinessPrice").nextElementSibling.textContent = "業務価格を" + priceRoundingLabel() + "止め（単価契約は外す）";
     $("travelMode").value = estimate.options.travelMode || activeMaster().travel?.defaultMode || "manual";
     populateSafetyRates();
     const result = currentResult();
     renderLines(result);
     renderSummary(result);
+  }
+
+  function priceRoundingLabel() {
+    const unit = activeMaster().rounding?.businessPriceUnit ?? 10000;
+    return unit === 10000 ? "1万円" : numberFormat.format(unit) + "円";
   }
 
   function renderReportSettings() {
@@ -1057,7 +1220,41 @@
     renderReportCompleteness();
   }
 
+  function hasConsultingContent() {
+    const { lines, additionalCosts, costs } = estimate.consulting;
+    return Boolean(lines.length || additionalCosts?.length || Object.values(costs).some(value => value > 0));
+  }
+
+  function suggestedReport(scope) {
+    if (hasConsultingContent() && (scope !== "survey" || !estimate.lines.length)) return "combined";
+    return "survey";
+  }
+
+  function reportData() {
+    const combined = $("reportScope").value === "combined" && window.EzSekisanConsulting;
+    const result = combined ? combined.getResult() : currentResult();
+    const issues = combined ? combined.getExcludedIssues(result)
+      : validationIssues(result).filter(issue => issue.severity === "error").map(issue => issue.text);
+    return { combined, result, issues };
+  }
+
+  function renderReportTarget() {
+    const { combined, result, issues } = reportData();
+    const withSurvey = estimate.consulting.options.includeSurvey;
+    $("reportScope").options[1].text = "設計・調査計画・地質" + (withSurvey ? " ＋ 測量" : "（測量を除く）");
+    $("reportAmount").textContent = (issues.length ? "未確定項目あり ／ 暫定 " : "") + "税込 " + money(result.totals.total);
+    for (const input of document.querySelectorAll(".report-section-input")) {
+      const type = input.dataset.section;
+      const choice = input.closest("label");
+      const surveyOnly = type === "unitDetail" || type === "conditions";
+      choice.hidden = input.disabled = Boolean(combined && surveyOnly && !withSurvey);
+      if (surveyOnly) choice.querySelector("strong").textContent = (combined ? "測量の" : "") + (type === "conditions" ? "積算条件書" : "単価・歩掛内訳書");
+      if (type === "breakdown") choice.querySelector("small").textContent = combined ? "作業別内訳と積上げ費用台帳" : "作業項目、数量、単価、金額";
+    }
+  }
+
   function renderReportCompleteness() {
+    if ($("reportView").classList.contains("active")) renderReportTarget();
     const report = estimate.report || {};
     const missing = [];
     if (!estimate.projectName?.trim()) missing.push("業務名");
@@ -1080,7 +1277,7 @@
   }
 
   function reportHeader(title, subtitle = "") {
-    return `<header class="report-page-header"><div><p>測量業務 提出用帳票</p><h1>${h(title)}</h1>${subtitle ? `<span>${h(subtitle)}</span>` : ""}</div><div class="report-header-meta"><b>${h(estimate.report?.quoteNumber || "")}</b><span>${h(displayDate(estimate.report?.issueDate || estimate.date))}</span></div></header>`;
+    return `<header class="report-page-header"><div><p>${$("reportScope").value === "combined" && title.includes("見 積") ? "総合業務" : "測量業務"} 提出用帳票</p><h1>${h(title)}</h1>${subtitle ? `<span>${h(subtitle)}</span>` : ""}</div><div class="report-header-meta"><b>${h(estimate.report?.quoteNumber || "")}</b><span>${h(displayDate(estimate.report?.issueDate || estimate.date))}</span></div></header>`;
   }
 
   function reportFooter(label) {
@@ -1125,6 +1322,8 @@
       ["", "", "端数調整額", t.roundingAdjustment], ["", "", "直接作業費 計", t.directWork],
       ["", "技術管理費", "精度管理費", t.precision], ["", "", "電子成果品作成費", t.electronic],
       ["", "", "旅費交通費", t.travel], ["", "", "往復経費", t.roundtrip], ["", "", "基地関係費", t.baseCost],
+      ...(t.lodging ? [["", "", "宿泊費・宿泊手当", t.lodging]] : []),
+      ...(t.registration ? [["", "", "登記手数料", t.registration]] : []),
       ["", "", "その他", t.other], ["", "", "成果検定費", t.inspection], ["", "", "安全費", t.safety],
       ["", "", "直接測量費 計", t.directMeasurement, true], ["", "間接測量費", "諸経費", t.overhead],
       ["測量業務価格", "", "業務価格", t.businessPrice, true], ["消費税相当額", "", `消費税 ${(t.taxRate * 100).toFixed(1).replace(".0", "")}%`, t.tax],
@@ -1133,8 +1332,16 @@
     return `<section class="report-page">${reportHeader("積 算 総 括 表", activeMaster().label)}
       <dl class="report-project-meta">${projectInfoRows(true)}</dl>
       <table class="report-table summary-report-table"><thead><tr><th>大区分</th><th>中区分</th><th>費目</th><th>金額</th></tr></thead><tbody>${rows.map(([major, middle, label, value, strong]) => `<tr${strong ? ' class="total-row"' : ""}><td>${h(major)}</td><td>${h(middle)}</td><td>${h(label)}</td><td>${money(value)}</td></tr>`).join("")}</tbody></table>
-      <p class="report-caption">諸経費率 ${t.overheadBase > 0 ? `${t.overheadRate.toFixed(1)}%` : "—"} ／ 諸経費対象額 ${money(t.overheadBase)} ／ 千円止め調整 ${money(t.adjustment)}</p>
+      <p class="report-caption">諸経費率 ${t.overheadBase > 0 ? `${t.overheadRate.toFixed(1)}%` : "—"} ／ 諸経費対象額 ${money(t.overheadBase)} ／ ${h(priceRoundingLabel())}止め調整 ${money(t.adjustment)}</p>
       ${reportFooter("積算総括表")}</section>`;
+  }
+
+  function priceUnit(line) {
+    return (line.priceQuantity > 1 ? numberFormat.format(line.priceQuantity) : "") + line.unit;
+  }
+
+  function priceMultiplier(line) {
+    return Number((line.appliedQuantity / line.priceQuantity).toFixed(8));
   }
 
   function renderBreakdownReport(result) {
@@ -1145,14 +1352,14 @@
     });
     let rowNumber = 0;
     const workRows = [...groups.entries()].map(([category, lines]) => {
-      const detail = lines.map((line) => `<tr><td>${++rowNumber}</td><td><b>${h(line.name)}</b><small>${h(line.code)}／${h(line.category)}</small></td><td>${numberFormat.format(line.quantity)}</td><td>${h(line.unit)}</td><td>${money(line.unitPrice)}</td><td>${money(line.directWork)}</td><td>${money(line.total)}</td></tr>`).join("");
+      const detail = lines.map((line) => `<tr><td>${++rowNumber}</td><td><b>${h(line.name)}</b><small>${h(line.code)}／${h(line.category)}</small></td><td>${priceMultiplier(line)}${line.priceQuantity > 1 || line.quantity !== line.appliedQuantity ? `<small>入力 ${numberFormat.format(line.quantity)}${h(line.unit)}</small>` : ""}</td><td>${h(priceUnit(line))}</td><td>${money(line.totalUnitPrice ?? line.unitPrice)}${line.totalUnitPrice != null && line.precision ? "<small>精度込</small>" : ""}</td><td>${money(line.directWork)}</td><td>${money(line.total)}</td></tr>`).join("");
       const subtotal = lines.reduce((sum, line) => sum + line.total, 0);
       return `${detail}<tr class="subtotal-row"><td colspan="6">${h(category)} 小計</td><td>${money(subtotal)}</td></tr>`;
     }).join("");
     const t = result.totals;
     const extraItems = [
       ["電子成果品作成費", t.electronic], ["旅費交通費", t.travel], ["往復経費", t.roundtrip], ["基地関係費", t.baseCost],
-      ["その他の直接測量費", t.other], ["成果検定費", t.inspection], ["安全費", t.safety]
+      ["宿泊費・宿泊手当", t.lodging], ["登記手数料", t.registration], ["その他の直接測量費", t.other], ["成果検定費", t.inspection], ["安全費", t.safety]
     ].filter(([, value]) => num(value) !== 0);
     const extraRows = extraItems.map(([label, value]) => `<tr class="expense-row"><td>—</td><td><b>${h(label)}</b><small>直接測量費</small></td><td>1</td><td>式</td><td>${money(value)}</td><td>${money(value)}</td><td>${money(value)}</td></tr>`).join("");
     const rows = `${workRows}${extraRows}`;
@@ -1163,10 +1370,10 @@
   }
 
   function renderUnitDetailReport(result) {
-    const rows = result.lines.map((line, index) => `<tr><td>${index + 1}</td><td><b>${h(line.name)}</b><small>${h(line.code)}／標準 ${numberFormat.format(line.standardQuantity)}${h(line.unit)}</small></td><td>${money(line.standardLabor)}</td><td>${money(line.standardMachine)}</td><td>${money(line.standardCommunication)}</td><td>${money(line.standardMaterial)}</td><td>${money(line.standardDirect)}</td><td>${h(line.correctionFactor.toFixed(2))}</td><td>${money(line.unitPrice)}</td><td><small>基準書 p.${h(line.source?.standardPage || "—")}${line.source?.ratioPage ? `<br>経費率 p.${h(line.source.ratioPage)}` : ""}</small></td></tr>`).join("");
+    const rows = result.lines.map((line, index) => `<tr><td>${index + 1}</td><td><b>${h(line.name)}</b><small>${h(line.code)}／標準 ${numberFormat.format(line.standardQuantity)}${h(line.unit)}</small></td><td>${money(line.standardLabor)}</td><td>${money(line.standardMachine)}</td><td>${money(line.standardCommunication)}</td><td>${money(line.standardMaterial)}</td><td>${money(line.standardDirect)}</td><td>${h(line.correctionFactor.toFixed(2))}</td><td>${money(line.totalUnitPrice ?? line.unitPrice)}${line.totalUnitPrice != null && line.precision ? "<small>精度込</small>" : ""}<small>／${h(priceUnit(line))}</small></td><td><small>基準書 p.${h(line.source?.standardPage || "—")}${line.source?.ratioPage ? `<br>経費率 p.${h(line.source.ratioPage)}` : ""}</small></td></tr>`).join("");
     return `<section class="report-page report-landscape-page report-long-table">${reportHeader("単 価・歩 掛 内 訳 書", activeMaster().label)}
-      <table class="report-table unit-detail-table"><thead><tr><th>No.</th><th>作業項目・標準数量</th><th>人件費</th><th>機械</th><th>通信</th><th>材料</th><th>標準直接費</th><th>補正係数</th><th>1単位単価</th><th>出典</th></tr></thead><tbody>${rows || '<tr><td colspan="10" class="empty-report-cell">作業項目がありません</td></tr>'}</tbody></table>
-      <p class="report-caption">人件費・機械・通信・材料は標準数量一式当り。1単位単価は数量補正・変化率・端数処理後の採用値です。</p>${reportFooter("単価・歩掛内訳書")}</section>`;
+      <table class="report-table unit-detail-table"><thead><tr><th>No.</th><th>作業項目・標準数量</th><th>人件費</th><th>機械</th><th>通信</th><th>材料</th><th>標準直接費</th><th>補正係数</th><th>採用単価</th><th>出典</th></tr></thead><tbody>${rows || '<tr><td colspan="10" class="empty-report-cell">作業項目がありません</td></tr>'}</tbody></table>
+      <p class="report-caption">人件費・機械・通信・材料は標準数量一式当り。採用単価は数量補正・変化率・端数処理後の採用値です。</p>${reportFooter("単価・歩掛内訳書")}</section>`;
   }
 
   function renderConditionsReport(result) {
@@ -1178,12 +1385,21 @@
       ["使用マスター", master.label], ["検証状態", verificationLabel(master)], ["歩掛年度", eraLabel(master.walkYear || master.fiscalYear)], ["技術者単価年度", eraLabel(master.rateYear || master.fiscalYear)],
       ["適用開始日", displayDate(master.effectiveFrom)], ["積算数量の桁", "点・箇所・回等は整数、km・km²・時間は小数第3位まで"],
       ["測量単価の端数", estimate.options.useFourSignificantDigits === false ? "円未満切捨て" : "有効4桁止め"],
-      ["業務価格の端数", estimate.options.adjustBusinessPrice === false ? "円単位" : "千円未満切捨て（諸経費で調整）"],
+      ["業務価格の端数", estimate.options.adjustBusinessPrice === false ? "円単位" : result.totals.adjustmentSkipped ? "諸経費不足のため未調整" : priceRoundingLabel() + "未満切捨て（諸経費で調整）"],
       ["電子成果品作成費", estimate.options.useElectronicDeliverable === false ? "計上しない" : "自動計上"],
       ["旅費交通費", travelLabels[result.totals.travelMode] || result.totals.travelMode],
       ["安全費", `${(result.totals.safetyRate * 100).toFixed(3).replace(/0+$/, "").replace(/[.]$/, "")}%`], ["消費税率", `${(result.totals.taxRate * 100).toFixed(1).replace(".0", "")}%`]
     ];
-    return `<section class="report-page">${reportHeader("積 算 条 件 書", master.label)}
+    for (const line of estimate.lines) {
+      const item = master.workItems.find(entry => entry.code === line.code);
+      if (!item || line.unavailable) continue;
+      const labels = Object.values(line.correctionSelectionLabels || {});
+      if (item.conditionFormula && line.conditionValue != null) labels.push(item.conditionFormula.label + " " + line.conditionValue + item.conditionFormula.unit);
+      if (line.workArea != null) labels.push("作業面積 " + line.workArea + "km²");
+      if (line.correctionRate) labels.push("手動 " + enginePercent(line.correctionRate) + "%");
+      if (labels.length) conditionRows.push([line.code + " " + item.name, labels.join(" ／ ")]);
+    }
+    return `<section class="report-page report-long-table">${reportHeader("積 算 条 件 書", master.label)}
       <table class="report-table conditions-table"><tbody>${conditionRows.map(([label, value]) => `<tr><th>${h(label)}</th><td>${h(value)}</td></tr>`).join("")}</tbody></table>
       <section class="report-note-block"><h2>提出前の確認事項</h2><ul>${issues.length ? issues.map((issue) => `<li>${h(issue.text)}</li>`).join("") : "<li>案件の特記仕様書、成果検定費、旅費条件を最終照合すること。</li>"}</ul></section>
       <section class="report-note-block source-note"><h2>公式PDF・計算根拠一覧</h2><p>資料の取得状態と、実際の計算への使用状況を分けて記載しています。</p><table class="report-table source-report-table"><thead><tr><th>PDF・資料名</th><th>計算での用途</th><th>頁数</th><th>確認状態</th></tr></thead><tbody>${sourceTableHtml(master)}</tbody></table></section>
@@ -1192,16 +1408,35 @@
   }
 
   function renderPrintDocument() {
-    const result = currentResult();
+    const { combined, result, issues } = reportData();
+    const target = $("printDocument");
     const sections = estimate.report?.sections || {};
     const pages = [];
     if (sections.quote) pages.push(renderQuoteReport(result));
-    if (sections.summary) pages.push(renderSummaryReport(result));
-    if (sections.breakdown) pages.push(renderBreakdownReport(result));
-    if (sections.unitDetail) pages.push(renderUnitDetailReport(result));
-    if (sections.conditions) pages.push(renderConditionsReport(result));
-    $("printDocument").dataset.mode = "survey";
-    $("printDocument").innerHTML = pages.join("") || `<section class="report-page">${reportHeader("帳票未選択")}<p class="empty-report-message">帳票・PDF画面で、出力する帳票を1つ以上選択してください。</p></section>`;
+    if (combined) {
+      combined.renderCombinedReport();
+      const [summary, breakdown, costs] = target.children;
+      if (sections.summary) pages.push(summary.outerHTML);
+      if (sections.breakdown) pages.push(breakdown.outerHTML, costs.outerHTML);
+    }
+    if (!combined || estimate.consulting.options.includeSurvey) {
+      const survey = combined ? currentResult() : result;
+      if (!combined && sections.summary) pages.push(renderSummaryReport(survey));
+      if (sections.breakdown) pages.push(renderBreakdownReport(survey));
+      if (sections.unitDetail) pages.push(renderUnitDetailReport(survey));
+      if (sections.conditions) pages.push(renderConditionsReport(survey));
+    }
+    target.dataset.mode = combined ? "consulting" : "survey";
+    target.innerHTML = pages.join("") || `<section class="report-page">${reportHeader("帳票未選択")}<p class="empty-report-message">出力する帳票を選択してください。</p></section>`;
+    if (issues.length) {
+      for (const header of target.querySelectorAll(".report-page-header")) {
+        if (header.nextElementSibling?.classList.contains("report-disclaimer")) continue;
+        const note = document.createElement("p");
+        note.className = "report-disclaimer";
+        note.textContent = "未確定項目を除いた参考金額です。" + issues.slice(0, 2).join(" ／ ") + (issues.length > 2 ? " ほか" + (issues.length - 2) + "件" : "");
+        header.after(note);
+      }
+    }
   }
 
   function updateReportSettings() {
@@ -1229,16 +1464,18 @@
     updateReportSettings();
   }
 
-  function openReportView() {
+  function openReportView(scope = "survey") {
     const button = document.querySelector('.view-tab[data-view="report"]');
     button?.click();
+    $("reportScope").value = scope === "combined" ? "combined" : "survey";
+    renderReportTarget();
     document.querySelector("#reportView")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function printReport() {
     updateReportSettings();
     renderPrintDocument();
-    if (!Object.values(estimate.report.sections || {}).some(Boolean)) {
+    if (!document.querySelector(".report-section-input:checked:enabled")) {
       showToast("出力する帳票を1つ以上選択してください");
       return;
     }
@@ -1254,7 +1491,7 @@
     $("masterYear").value = master.fiscalYear;
     $("masterLabel").value = master.label;
     $("masterEffective").value = master.effectiveFrom || "";
-    $("rolePriceGrid").innerHTML = Object.entries(master.roles).map(([key, role]) => `<div class="role-price-row"><label for="role-${h(key)}">${h(role.name)}</label><div class="price-input-wrap"><input id="role-${h(key)}" class="role-price-input" data-role="${h(key)}" type="number" min="0" step="100" value="${h(role.price)}"><span>円</span></div></div>`).join("");
+    $("rolePriceGrid").innerHTML = Object.entries(master.roles).map(([key, role]) => `<div class="role-price-row"><label for="role-${h(key)}">${h(role.name)}</label><div class="price-input-wrap"><input id="role-${h(key)}" class="role-price-input" data-role="${h(key)}" type="number" min="1" step="1" value="${h(role.price)}"><span>円</span></div></div>`).join("");
     $("masterItemCount").textContent = master.workItems.length;
     $("masterRateYear").textContent = `R${num(master.rateYear, master.fiscalYear) - 2018}`;
     $("masterWalkYear").textContent = `R${num(master.walkYear, master.fiscalYear) - 2018}`;
@@ -1285,7 +1522,7 @@
     const item = activeMaster().workItems.find((entry) => entry.code === code);
     const validation = updateSurveyAddState(item);
     if (!validation.valid) { showMissingInputPopup(validation); return; }
-    estimate.lines.push({ id: `line-${Date.now()}-${Math.random().toString(16).slice(2)}`, code, quantity: validation.quantity, correctionRate: 0, correctionSelections: validation.correctionSelections, correctionSelectionLabels: validation.correctionSelectionLabels, correctionSelectionValues: validation.correctionSelectionValues, conditionValue: validation.conditionValue, precisionRate: item.precisionRate, manualUnitPrice: 0 });
+    estimate.lines.push({ id: `line-${Date.now()}-${Math.random().toString(16).slice(2)}`, code, quantity: validation.quantity, workArea: validation.workArea, correctionRate: 0, correctionSelections: validation.correctionSelections, correctionSelectionLabels: validation.correctionSelectionLabels, correctionSelectionValues: validation.correctionSelectionValues, conditionValue: validation.conditionValue, precisionRate: item.precisionRate, manualUnitPrice: 0 });
     $("newItemQuantity").value = "";
     updateSelectedItemMeta();
     recalculate();
@@ -1296,13 +1533,15 @@
     const master = activeMaster();
     let added = 0;
     let rejected = 0;
-    (Array.isArray(entries) ? entries : []).forEach((entry) => {
+    const addedIndexes = [];
+    (Array.isArray(entries) ? entries : []).forEach((entry, index) => {
       const item = master.workItems.find((candidate) => candidate.code === entry.code);
       if (!item) { rejected += 1; return; }
       const requestedPending = entry.inputPending === true || entry.quantity == null || String(entry.quantity).trim() === "";
-      const quantity = requestedPending ? null : window.SekisanEngine.normalizeQuantity(entry.quantity, item, master);
+      const quantity = requestedPending ? null : validatedQuantity(entry.quantity, item, master);
       if (!requestedPending && !(quantity > 0)) { rejected += 1; return; }
       const id = `line-import-${Date.now()}-${added}-${Math.random().toString(16).slice(2)}`;
+      addedIndexes.push(index);
       recentlyImportedSurveyLineIds.add(id);
       estimate.lines.push({
         id,
@@ -1310,10 +1549,7 @@
         quantity,
         inputPending: requestedPending,
         correctionRate: 0,
-        correctionSelections: {},
-        correctionSelectionLabels: {},
-        correctionSelectionValues: {},
-        conditionValue: item.conditionFormula?.default,
+        ...inheritedSurveyConditions(item),
         precisionRate: item.precisionRate,
         manualUnitPrice: 0,
         importSource: {
@@ -1331,11 +1567,11 @@
       recentlyImportedSurveyLineIds.forEach((id) => document.querySelector(`[data-line-id="${CSS.escape(id)}"]`)?.classList.remove("recently-imported-line"));
       recentlyImportedSurveyLineIds.clear();
     }, 4500);
-    return { added, rejected };
+    return { added, rejected, addedIndexes };
   }
 
   function preferredMaster(_jurisdictionCode, fiscalYear) {
-    const priority = (master) => master.verificationStatus === "verified" ? 30 : master.verificationStatus === "user-supplied" ? 20 : 10;
+    const priority = (master) => master.verificationStatus === "standard-reference" ? 30 : 10;
     return masters.filter((master) => master.jurisdictionCode === "mlit" && (!fiscalYear || master.fiscalYear === fiscalYear))
       .sort((a, b) => priority(b) - priority(a) || num(b.fiscalYear) - num(a.fiscalYear))[0] || null;
   }
@@ -1394,9 +1630,10 @@
 
   function updateEstimateField() {
     estimate.projectName = $("projectName").value;
+    const previousDate = estimate.date;
     estimate.date = $("estimateDate").value;
     estimate.memo = $("projectMemo").value;
-    if (!estimate.report.issueDate) estimate.report.issueDate = estimate.date;
+    if (!estimate.report.issueDate || estimate.report.issueDate === previousDate) estimate.report.issueDate = estimate.date;
     renderReportCompleteness();
     scheduleSave();
   }
@@ -1417,25 +1654,47 @@
   function updateProjectInfo(event) {
     const input = event.target;
     estimate.projectInfo = estimate.projectInfo || defaultProjectInfo();
+    const previous = estimate.projectInfo[input.dataset.projectInfo];
     estimate.projectInfo[input.dataset.projectInfo] = input.value;
     document.querySelectorAll(`.project-info-input[data-project-info="${input.dataset.projectInfo}"]`).forEach((peer) => {
       if (peer !== input) peer.value = input.value;
     });
-    if (input.dataset.projectInfo === "orderingParty") estimate.report.clientName = input.value;
-    if (input.dataset.projectInfo === "contractPeriod") estimate.report.delivery = input.value;
+    const field = { orderingParty: "clientName", contractPeriod: "delivery" }[input.dataset.projectInfo];
+    if (field && (!estimate.report[field] || estimate.report[field] === previous || (field === "delivery" && estimate.report.delivery === "別途協議"))) estimate.report[field] = input.value;
     renderReportCompleteness();
     scheduleSave();
   }
 
   function updateOptions() {
     estimate.options.useElectronicDeliverable = $("useElectronic").checked;
+    const roundingChanged = estimate.options.useFourSignificantDigits !== $("useFourDigits").checked;
     estimate.options.useFourSignificantDigits = $("useFourDigits").checked;
+    if (roundingChanged) updateSelectedItemMeta();
     estimate.options.adjustBusinessPrice = $("adjustBusinessPrice").checked;
     estimate.options.travelMode = $("travelMode").value;
     estimate.options.safetyRate = num($("safetyRate").value);
-    estimate.options.taxRate = num($("taxRate").value) / 100;
-    document.querySelectorAll(".cost-input").forEach((input) => { estimate.costs[input.dataset.cost] = Math.max(0, num(input.value)); });
+    const tax = $("taxRate");
+    if (!tax.value || !tax.checkValidity()) tax.value = Number((estimate.options.taxRate * 100).toFixed(1));
+    estimate.options.taxRate = Number(tax.value) / 100;
+    document.querySelectorAll(".cost-input:not(:disabled)").forEach((input) => {
+      if (input.value && !input.validity.valid) input.value = Math.floor(Math.max(0, num(input.value)));
+      estimate.costs[input.dataset.cost] = num(input.value);
+    });
     recalculate();
+  }
+
+  function inheritedSurveyConditions(item) {
+    const memory = conditionMemory("survey").values;
+    const labels = {}, values = {};
+    for (const rule of item.correctionRules || []) {
+      if (isMatrixRule(rule)) values[rule.id] = memory[rule.id]?.values || rule.defaultValues;
+      else if (memory[rule.id]?.label) labels[rule.id] = memory[rule.id].label;
+    }
+    return migrateSurveyLineToMaster({
+      correctionSelectionLabels: labels, correctionSelectionValues: values,
+      conditionValue: memory[surveyConditionValueMemoryKey(item)] ?? item.conditionFormula?.default,
+      precisionRate: item.precisionRate
+    }, item, item);
   }
 
   function migrateSurveyLineToMaster(line, previousItem, nextItem) {
@@ -1444,7 +1703,8 @@
     const correctionSelectionValues = {};
     for (const rule of nextItem.correctionRules || []) {
       if (isMatrixRule(rule)) {
-        const values = matrixRuleValues(rule, line.correctionSelectionValues?.[rule.id]);
+        if (!line.correctionSelectionValues?.[rule.id]) continue;
+        const values = matrixRuleValues(rule, line.correctionSelectionValues[rule.id]);
         const rate = matrixRuleRate(rule, values);
         if (rate !== null) {
           correctionSelections[rule.id] = rate;
@@ -1455,8 +1715,10 @@
       }
       const savedLabel = normalizedConditionLabel(line.correctionSelectionLabels?.[rule.id]);
       const savedRate = num(line.correctionSelections?.[rule.id], Number.NaN);
-      const option = (rule.options || []).find((entry) => savedLabel && normalizedConditionLabel(entry.label) === savedLabel)
-        || (rule.options || []).find((entry) => Number.isFinite(savedRate) && num(entry.rate) === savedRate);
+      const matches = (rule.options || []).filter((entry) => savedLabel
+        ? normalizedConditionLabel(entry.label) === savedLabel
+        : Number.isFinite(savedRate) && num(entry.rate) === savedRate);
+      const option = matches.length === 1 ? matches[0] : null;
       if (!option) continue;
       correctionSelections[rule.id] = num(option.rate);
       correctionSelectionLabels[rule.id] = option.label;
@@ -1464,15 +1726,14 @@
     const sameCondition = previousItem?.conditionFormula && nextItem.conditionFormula
       && normalizedConditionLabel(previousItem.conditionFormula.label) === normalizedConditionLabel(nextItem.conditionFormula.label)
       && String(previousItem.conditionFormula.unit || "") === String(nextItem.conditionFormula.unit || "");
-    const allowedPrecision = !nextItem.precisionRateOptions
-      || nextItem.precisionRateOptions.some((option) => num(option.rate) === num(line.precisionRate));
+    const allowedPrecision = nextItem.precisionRateOptions?.some((option) => num(option.rate) === num(line.precisionRate));
     return {
       ...line,
       correctionRate: num(line.correctionRate),
       correctionSelections,
       correctionSelectionLabels,
       correctionSelectionValues,
-      conditionValue: sameCondition ? line.conditionValue : nextItem.conditionFormula?.default,
+      conditionValue: sameCondition ? line.conditionValue : undefined,
       precisionRate: allowedPrecision ? num(line.precisionRate, nextItem.precisionRate) : nextItem.precisionRate,
       manualUnitPrice: nextItem.pricingMode === "manualUnitPrice" ? Math.max(0, num(line.manualUnitPrice)) : 0
     };
@@ -1483,14 +1744,20 @@
     if (!next) return false;
     const previous = activeMaster();
     estimate.masterId = id;
-    estimate.options.taxRate = next.taxRate;
-    estimate.lines = estimate.lines.filter((line) => next.workItems.some((item) => item.code === line.code)).map((line) => {
+    if (estimate.options.taxRate == null || estimate.options.taxRate === previous.taxRate) estimate.options.taxRate = next.taxRate;
+    estimate.lines = estimate.lines.map((line) => {
       const item = next.workItems.find((entry) => entry.code === line.code);
-      const previousItem = previous?.workItems?.find((entry) => entry.code === line.code);
+      const origin = line.unavailable ? masters.find(entry => entry.id === line.unavailable.masterId) : previous;
+      const previousItem = origin?.workItems.find((entry) => entry.code === line.code);
+      const unit = previousItem?.unit || line.unavailable?.unit;
+      if (!item || (unit && unit !== item.unit)) return {
+        ...line, unavailable: line.unavailable || { name: previousItem?.name || line.code, unit, masterId: previous.id, masterLabel: previous.label }
+      };
       const value = validatedQuantity(line.quantity, item, next);
       const validQuantity = value !== null;
       return {
         ...migrateSurveyLineToMaster(line, previousItem, item),
+        unavailable: undefined,
         quantity: validQuantity ? value : null,
         inputPending: !validQuantity
       };
@@ -1501,7 +1768,8 @@
     renderEstimate();
     scheduleSave();
     document.dispatchEvent(new CustomEvent("ezsekisan:fiscalyearchange", { detail: { fiscalYear: Number(next.fiscalYear), masterId: next.id } }));
-    showToast(`${next.label}に切り替えました`);
+    const pendingCount = estimate.lines.length - currentResult().lines.length;
+    showToast(next.label + "に切り替えました" + (pendingCount ? "。測量明細" + pendingCount + "件が計算対象外です" : ""));
     return true;
   }
 
@@ -1528,8 +1796,10 @@
 
   function saveEstimateFile() {
     const payload = clone(estimate);
+    payload.masterVersion = activeMaster().masterVersion;
     payload.exportedAt = new Date().toISOString();
     payload.masterLabel = activeMaster().label;
+    if (activeMaster().scopeStatus === "user-custom") payload.customMaster = clone(activeMaster());
     download(`${safeName()}.json`, JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
     showToast("積算書JSONを保存しました");
   }
@@ -1537,51 +1807,51 @@
   function importEstimate(file) {
     const reader = new FileReader();
     reader.onload = () => {
+      const before = { estimate, editorMasterId, masters };
       try {
-        const imported = JSON.parse(reader.result);
-        if (!imported || !Array.isArray(imported.lines)) throw new Error("形式が違います");
-        estimate = Object.assign(emptyEstimate(), imported);
-        estimate.submissionJurisdictionCode = normalizeSubmissionJurisdictionCode(imported.submissionJurisdictionCode);
-        estimate.costs = Object.assign(emptyEstimate().costs, imported.costs || {});
-        estimate.options = Object.assign(emptyEstimate().options, imported.options || {});
-        estimate.consulting = Object.assign(defaultConsultingState(), imported.consulting || {});
-        estimate.consulting.lines = Array.isArray(imported.consulting?.lines) ? imported.consulting.lines : [];
-        estimate.consulting.costs = Object.assign(defaultConsultingState().costs, imported.consulting?.costs || {});
-        estimate.consulting.options = Object.assign(defaultConsultingState().options, imported.consulting?.options || {});
-        estimate.conditionMemory = normalizedConditionMemory(imported.conditionMemory);
-        estimate.workflowState = normalizedWorkflowState(imported.workflowState);
-        estimate.report = Object.assign(defaultReportSettings(estimate.date), imported.report || {});
-        estimate.report.sections = Object.assign(defaultReportSettings().sections, imported.report?.sections || {});
-        if (estimate.masterId === "r8-tokushima-2026") estimate.masterId = "standard-r8-2026";
-        if (!masters.some((master) => master.id === estimate.masterId)) estimate.masterId = defaultMasterId;
-        const master = activeMaster();
-        estimate.consulting.fiscalYear = Number(master.fiscalYear);
-        let correctedQuantities = 0;
-        estimate.lines = estimate.lines.map((line) => {
-          const item = master.workItems.find((entry) => entry.code === line.code);
-          if (!item) return line;
-          if (line.inputPending || line.quantity == null || String(line.quantity).trim() === "") return { ...line, quantity: null, inputPending: true };
-          const quantity = validatedQuantity(line.quantity, item, master);
-          if (quantity === null) {
-            correctedQuantities += 1;
-            return { ...line, quantity: null, inputPending: true };
+        const imported = readData(reader.result);
+        if (imported?.customMaster) {
+          const custom = validateCustomMaster(imported.customMaster);
+          const existing = masters.find(master => master.id === custom.id);
+          if (!existing || JSON.stringify(existing) !== JSON.stringify(custom)) {
+            custom.id = "import-" + custom.fiscalYear + "-" + Date.now();
+            masters = [...masters, custom];
           }
-          return { ...line, quantity, inputPending: false };
-        });
+          imported.masterId = custom.id;
+        }
+        const candidate = normalizeDraft(imported);
+        if (hasDraftContent(estimate) && !confirm("現在の入力を読み込んだ積算書に置き換えますか？")) {
+          masters = before.masters;
+          return;
+        }
+        estimate = candidate;
+        editorMasterId = candidate.masterId;
         renderAll();
+        if (masters !== before.masters) persistMasters();
+        projectChanged();
+        recoverableDraft = null;
+        renderDraftRecovery();
         persistEstimate();
-        showToast(correctedQuantities ? `積算書を読込み、規則外の数量${correctedQuantities}件を未入力へ戻しました` : "積算書を読み込みました");
-      } catch (error) { alert(`積算書を読み込めませんでした。\n${error.message}`); }
+        const excluded = estimate.lines.length - currentResult().lines.length;
+        showToast("積算書を読み込みました" + (excluded ? "。測量明細" + excluded + "件は計算対象外です" : ""));
+      } catch (error) {
+        const restore = estimate !== before.estimate;
+        ({ estimate, editorMasterId, masters } = before);
+        if (restore) renderAll();
+        alert("積算書を読み込めませんでした。\n" + error.message);
+      }
     };
+    reader.onerror = () => alert("ファイルを開けませんでした");
     reader.readAsText(file, "utf-8");
   }
 
   function exportCsv() {
     const result = currentResult();
-    const quote = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const quote = (value) => `"${String(value ?? "").replace(/^\s*[=+@-]/, prefix => typeof value === "string" ? "'" + prefix : prefix).replace(/"/g, '""')}"`;
     const master = activeMaster();
-    const rows = [["使用マスター", master.label], ["歩掛年度", master.walkYear || master.fiscalYear], ["技術者単価年度", master.rateYear || master.fiscalYear], [], ["コード", "分類", "作業項目", "標準数量", "積算数量", "単位", "補正率", "標準直接人件費", "標準機械経費", "標準通信運搬費", "標準材料費", "標準直接費", "1単位当り単価", "直接作業費", "精度管理費", "合計", "基準書頁", "直接経費率頁"]];
-    result.lines.forEach((line) => rows.push([line.code, line.category, line.name, line.standardQuantity, line.quantity, line.unit, line.totalCorrectionRate, line.standardLabor, line.standardMachine, line.standardCommunication, line.standardMaterial, line.standardDirect, line.unitPrice, line.directWork, line.precision, line.total, line.source?.standardPage || "", line.source?.ratioPage || ""]));
+    const rows = [["使用マスター", master.label], ["歩掛年度", master.walkYear || master.fiscalYear], ["技術者単価年度", master.rateYear || master.fiscalYear], [], ["コード", "分類", "作業項目", "標準数量", "適用数量", "計算単位", "変化率", "標準直接人件費", "標準機械経費", "標準通信運搬費", "標準材料費", "標準直接費", "採用単価", "直接作業費", "精度管理費", "合計", "基準書頁", "直接経費率頁", "入力数量", "入力単位", "単価備考"]];
+    result.lines.forEach((line) => rows.push([line.code, line.category, line.name, line.standardQuantity, priceMultiplier(line), priceUnit(line), line.totalCorrectionRate, line.standardLabor, line.standardMachine, line.standardCommunication, line.standardMaterial, line.standardDirect, line.totalUnitPrice ?? line.unitPrice, line.directWork, line.precision, line.total, line.source?.standardPage || "", line.source?.ratioPage || "", line.quantity, line.unit, line.totalUnitPrice != null && line.precision ? "精度管理費込" : ""]));
+    for (const issue of validationIssues(result)) if (issue.severity === "error") rows.push(["計算対象外", issue.text]);
     const t = result.totals;
     rows.push([], ["", "", "直接測量費", "", "", "", "", "", "", t.directMeasurement], ["", "", "諸経費", "", "", "", "", "", "", t.overhead], ["", "", "業務価格", "", "", "", "", "", "", t.businessPrice], ["", "", "消費税", "", "", "", "", "", "", t.tax], ["", "", "税込合計", "", "", "", "", "", "", t.total]);
     download(`${safeName()}.csv`, "\ufeff" + rows.map((row) => row.map(quote).join(",")).join("\r\n"), "text/csv;charset=utf-8");
@@ -1589,7 +1859,8 @@
   }
 
   function saveMasterMeta() {
-    const master = ensureEditableMaster();
+    if (!$("masterYear").value || !$("masterYear").reportValidity()) return;
+    const master = editableMasterCopy();
     master.jurisdictionCode = $("masterJurisdiction").value;
     master.jurisdictionName = jurisdictionName(master.jurisdictionCode);
     master.jurisdictionType = master.jurisdictionCode === "mlit" ? "national" : "prefecture";
@@ -1599,34 +1870,53 @@
     master.bundled = false;
     master.verificationStatus = "user-supplied";
     master.scopeStatus = "user-custom";
-    persistMasters();
-    populateMasterSelects();
+    if (!saveEditedMaster(master)) return;
+    if (master.id === estimate.masterId) switchMaster(master.id);
+    else populateMasterSelects();
+    renderMasterEditor();
     showToast("年度情報を保存しました");
   }
 
   function saveRolePrices() {
-    const master = ensureEditableMaster();
+    for (const input of document.querySelectorAll(".role-price-input")) {
+      if (!Number.isSafeInteger(Number(input.value)) || Number(input.value) <= 0) {
+        input.focus();
+        return showToast("日額には1円以上の整数を入力してください");
+      }
+    }
+    const master = editableMasterCopy();
     document.querySelectorAll(".role-price-input").forEach((input) => { master.roles[input.dataset.role].price = Math.max(0, Math.floor(num(input.value))); });
     master.bundled = false;
-    persistMasters();
-    if (master.id === estimate.masterId) renderEstimate();
+    if (!saveEditedMaster(master)) return;
+    if (master.id === estimate.masterId) { renderEstimate(); updateSelectedItemMeta(); scheduleSave(); document.dispatchEvent(new CustomEvent("ezsekisan:estimatechange")); }
     populateMasterSelects();
+    renderMasterEditor();
     showToast("技術者単価を保存しました");
   }
 
-  function ensureEditableMaster() {
+  function editableMasterCopy() {
     const source = editorMaster();
-    if (!source.bundled) return source;
-    const copy = clone(source);
-    copy.id = `custom-${copy.rateYear || copy.fiscalYear}-${Date.now()}`;
-    copy.label = `${copy.label}（編集用）`;
-    copy.bundled = false;
-    copy.scopeStatus = "user-custom";
-    copy.verificationStatus = "user-supplied";
-    masters.push(copy);
+    const copy = markCustomMaster(clone(source));
+    if (source.bundled || source.catalogManaged) {
+      copy.id = "custom-" + (copy.rateYear || copy.fiscalYear) + "-" + Date.now();
+      copy.label += "（編集用）";
+    }
+    return copy;
+  }
+
+  function saveEditedMaster(copy) {
+    const previous = masters;
+    const source = editorMaster();
+    masters = source.id === copy.id ? masters.map(entry => entry === source ? copy : entry) : [...masters, copy];
+    try { persistMasters(); }
+    catch (_) {
+      masters = previous;
+      showToast("端末に単価セットを保存できません。保存容量を確認してください");
+      return false;
+    }
     editorMasterId = copy.id;
     if (estimate.masterId === source.id) estimate.masterId = copy.id;
-    return copy;
+    return true;
   }
 
   function exportMaster() {
@@ -1640,8 +1930,7 @@
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const master = JSON.parse(reader.result);
-        if (!master || !master.roles || !Array.isArray(master.workItems) || !master.workItems.length) throw new Error("roles または workItems がありません");
+        const master = validateCustomMaster(readData(reader.result));
         master.id = `import-${master.fiscalYear || "year"}-${Date.now()}`;
         master.label = master.label || `${master.fiscalYear || "新"}年度マスター`;
         master.bundled = false;
@@ -1649,12 +1938,10 @@
         master.verificationStatus = "user-supplied";
         master.scopeStatus = "user-custom";
         masters.push(master);
+        try { persistMasters(); } catch (error) { masters.pop(); throw error; }
         editorMasterId = master.id;
-        estimate.masterId = master.id;
-        estimate.options.taxRate = num(master.taxRate, .1);
-        persistMasters();
-        renderAll();
-        scheduleSave();
+        switchMaster(master.id);
+        renderMasterEditor();
         showToast("年度マスターを読み込みました");
       } catch (error) { alert(`マスターを読み込めませんでした。\n${error.message}`); }
     };
@@ -1736,13 +2023,13 @@
 
   function deleteMaster() {
     const master = editorMaster();
+    if (master.id === estimate.masterId || master.id === recoverableDraft?.masterId) return showToast("使用中のマスターです。先に別の単価セットに切り替えてください");
     if (master.bundled) {
       showToast("初期収録マスターは削除できません");
       return;
     } else {
       if (!confirm(`「${master.label}」を削除しますか？`)) return;
       masters = masters.filter((entry) => entry.id !== master.id);
-      if (estimate.masterId === master.id) estimate.masterId = masters[0].id;
       editorMasterId = estimate.masterId;
       showToast("年度マスターを削除しました");
     }
@@ -1760,6 +2047,7 @@
     document.querySelectorAll(".view-tab").forEach((entry) => entry.classList.toggle("active", entry === button));
     document.querySelectorAll(".view").forEach((view) => view.classList.remove("active"));
     $(`${button.dataset.view}View`).classList.add("active");
+    if (button.dataset.view === "report") $("reportScope").value = suggestedReport(document.body.dataset.businessScope);
     const businessScope = button.dataset.businessScope || "";
     document.body.dataset.businessScope = businessScope;
     if (businessScope === "survey") {
@@ -1848,16 +2136,18 @@
           line.inputPending = true;
         } else {
           const quantity = enforceQuantityPrecision(event.target, item, true);
-          if (quantity > 0) { line.quantity = quantity; line.inputPending = false; }
+          line.quantity = quantity > 0 ? quantity : null;
+          line.inputPending = !line.quantity;
         }
       }
       if (event.target.classList.contains("line-correction")) line.correctionRate = num(event.target.value) / 100;
       if (event.target.classList.contains("line-condition")) {
-        line.conditionValue = Math.max(0, num(event.target.value));
+        line.conditionValue = event.target.value === "" ? null : num(event.target.value);
         const item = activeMaster().workItems.find((entry) => entry.code === line.code);
         const valueKey = surveyConditionValueMemoryKey(item);
         if (valueKey) conditionMemory("survey").values[valueKey] = line.conditionValue;
       }
+      if (event.target.classList.contains("line-area")) line.workArea = event.target.value === "" ? null : num(event.target.value);
       if (event.target.classList.contains("line-manual-price")) line.manualUnitPrice = Math.max(0, num(event.target.value));
       const result = currentResult();
       renderSummary(result);
@@ -1875,10 +2165,8 @@
           line.quantity = null;
           line.inputPending = true;
           line.correctionRate = 0;
-          line.correctionSelections = {};
-          line.correctionSelectionLabels = {};
-          line.correctionSelectionValues = {};
-          line.conditionValue = item.conditionFormula?.default;
+          Object.assign(line, inheritedSurveyConditions(item));
+          delete line.workArea;
           line.precisionRate = item.precisionRate;
           line.manualUnitPrice = 0;
           showToast(`作業項目を「${item.name}」へ変更しました。積算数量を入力してください`);
@@ -1887,7 +2175,7 @@
       if (line && event.target.classList.contains("line-quantity")) {
         const item = activeMaster().workItems.find((entry) => entry.code === line.code);
         const quantity = normalizeQuantityInput(event.target, item, true);
-        line.quantity = quantity;
+        line.quantity = quantity > 0 ? quantity : null;
         line.inputPending = !(quantity > 0);
       }
       if (line && event.target.classList.contains("line-precision")) line.precisionRate = num(event.target.value);
@@ -1906,6 +2194,10 @@
         const rule = (item?.correctionRules || []).find((entry) => entry.id === event.target.dataset.rule);
         const values = rule ? matrixValuesFrom(row, rule, "line-rule-matrix") : null;
         const rate = values && rule ? matrixRuleRate(rule, values) : null;
+        if (rule && !values) {
+          const partial = Object.fromEntries(Array.from(row.querySelectorAll(".line-rule-matrix"), select => [select.dataset.dimension, select.value]));
+          (line.correctionSelectionValues ||= {})[rule.id] = partial;
+        }
         if (rule && values && rate !== null) {
           const label = matrixRuleLabel(rule, values);
           line.correctionSelections = line.correctionSelections || {};
@@ -1917,8 +2209,13 @@
           conditionMemory("survey").values[rule.id] = { label, rate, values };
         }
       }
-      renderLines(currentResult());
-      renderSummary(currentResult());
+      if (line && event.target.matches(".line-rule, .line-rule-matrix, .line-condition")) {
+        const adding = activeMaster().workItems.find(entry => entry.code === $("itemSelect").value);
+        if (adding) { applySurveyConditionMemory(adding); updateSurveyAddState(); }
+      }
+      const updated = currentResult();
+      renderLines(updated);
+      renderSummary(updated);
       scheduleSave();
     });
     $("lineTableBody").addEventListener("click", (event) => {
@@ -1929,8 +2226,8 @@
       recalculate();
     });
     $("newEstimateButton").addEventListener("click", () => {
-      if ((estimate.lines.length || estimate.consulting?.lines?.length) && !confirm("現在の積算内容を消して新規作成しますか？")) return;
-      recoverableDraft = null; estimate = emptyEstimate(); editorMasterId = estimate.masterId; renderAll(); renderDraftRecovery(); persistEstimate(); showToast("新しい積算書を作成しました");
+      if (hasDraftContent(estimate) && !confirm("現在の積算内容を消して新規作成しますか？")) return;
+      recoverableDraft = null; estimate = emptyEstimate(); projectChanged(); editorMasterId = estimate.masterId; renderAll(); renderDraftRecovery(); persistEstimate(); showToast("新しい積算書を作成しました");
     });
     $("restoreDraftButton").addEventListener("click", restoreSavedDraft);
     $("dismissDraftButton").addEventListener("click", dismissSavedDraft);
@@ -1938,6 +2235,7 @@
     $("loadEstimateButton").addEventListener("click", () => $("estimateFileInput").click());
     $("estimateFileInput").addEventListener("change", (event) => { if (event.target.files[0]) importEstimate(event.target.files[0]); event.target.value = ""; });
     $("exportCsvButton").addEventListener("click", exportCsv);
+    $("reportScope").addEventListener("change", renderReportTarget);
     $("printButton").addEventListener("click", openReportView);
     document.querySelectorAll(".report-input, .report-section-input").forEach((input) => input.addEventListener("input", updateReportSettings));
     document.querySelectorAll(".report-section-input").forEach((input) => input.addEventListener("change", updateReportSettings));
@@ -1954,13 +2252,19 @@
     $("masterFileInput").addEventListener("change", (event) => { if (event.target.files[0]) importMaster(event.target.files[0]); event.target.value = ""; });
     $("deleteMasterButton").addEventListener("click", deleteMaster);
     window.addEventListener("beforeunload", () => { if (sessionDirty) persistEstimate(); });
-    window.addEventListener("beforeprint", () => { if ($("printDocument").dataset.mode !== "consulting") renderPrintDocument(); });
+    window.addEventListener("beforeprint", () => {
+      if (new URLSearchParams(location.search).get("__qa_report") && $("printDocument").children.length) return;
+      if (!$("reportView").classList.contains("active")) $("reportScope").value = suggestedReport(document.body.dataset.businessScope);
+      renderPrintDocument();
+    });
     window.addEventListener("afterprint", () => { delete $("printDocument").dataset.mode; document.title = defaultDocumentTitle; });
   }
 
   window.EzSekisanApp = {
     getEstimate: () => estimate,
+    openReportView,
     getSurveyResult: currentResult,
+    getSurveyIssues: () => validationIssues(currentResult()).filter(issue => issue.severity === "error").map(issue => issue.text),
     getActiveSurveyMaster: activeMaster,
     setUnifiedFiscalYear,
     getSubmissionJurisdictionCode: () => estimate.submissionJurisdictionCode || "",
@@ -1991,7 +2295,7 @@
     const item = activeMaster().workItems.find((entry) => entry.code === "2-2-1-1");
     estimate.projectName = "匿名化・帳票QA測量業務";
     estimate.projectInfo = { ...defaultProjectInfo(), orderingParty: "匿名発注機関", department: "検査用部署", workLocation: "匿名化済み", contractPeriod: "令和8年度" };
-    estimate.lines = item ? [{ id: "qa-survey-line", code: item.code, quantity: 10, correctionRate: 0, correctionSelections: {}, conditionValue: item.conditionFormula?.default, precisionRate: item.precisionRate, manualUnitPrice: 0 }] : [];
+    estimate.lines = item ? [{ id: "qa-survey-line", code: item.code, quantity: 10, correctionRate: 0, correctionSelections: Object.fromEntries(item.correctionRules.map(rule => [rule.id, rule.options[0].rate])), correctionSelectionLabels: Object.fromEntries(item.correctionRules.map(rule => [rule.id, rule.options[0].label])), conditionValue: item.conditionFormula?.default, precisionRate: item.precisionRate, manualUnitPrice: 0 }] : [];
     estimate.report = { ...defaultReportSettings(estimate.date), ...emptyIssuerProfile(), clientName: "匿名発注機関 御中", companyName: "株式会社アイズ測量", quoteNumber: "QA-2026-001", delivery: "契約条件による", validity: "発行日から30日", paymentTerms: "契約条件による", remarks: "帳票レイアウト検査用の匿名化データです。", sections: { quote: true, summary: true, breakdown: true, unitDetail: true, conditions: true } };
     renderAll();
     renderPrintDocument();

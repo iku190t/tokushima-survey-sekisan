@@ -98,6 +98,57 @@ assert.strictEqual(scaledArea.sourceQuantity, 6.9, "資料上の数量6.9を保�
 assert.strictEqual(scaledArea.sourceUnitLabel, "10,000m²", "資料上の単位を保持する");
 assert.strictEqual(scaledArea.quantity, 69000, "自動候補も実面積69,000m²へ換算する");
 
+const catalog = require("../data/unit-catalog.js");
+for (const unit of catalog.definitions) {
+  for (const alias of catalog.aliasesFor(unit.id)) {
+    const same = { unit: unit.id, standardQuantity: 1 };
+    assert.deepStrictEqual(engine.splitSurveyQuantityUnit(alias, same), { unitId: "base", quantityText: "", isStandardUnit: false }, alias);
+    assert.strictEqual(engine.splitSurveyQuantityUnit("１２" + alias, same).quantityText, "12", alias);
+  }
+}
+for (const item of surveyMaster.workItems.filter((item) => item.standardQuantity !== 1)) {
+  const info = engine.splitSurveyQuantityUnit(item.standardQuantity + item.unit, item);
+  assert.deepStrictEqual(info, { unitId: "standard", quantityText: "", isStandardUnit: true }, item.code);
+}
+for (const text of ["1/500m", "－1.5m", "10,00m", "1-2-3", "1 kg", "100mm", "0.2.3m", "3 4m", "m²", "m^2", "㎡", "㎢", "㎥", "km²"]) {
+  assert.strictEqual(engine.splitSurveyQuantityUnit(text, areaItem).quantityText, "", text);
+}
+for (const text of ["10,000㎡ 6.9", "６．９ １０，０００ｍ²", "6.9×10,000m²", "10, 000m^2当り 6.9"]) {
+  assert.deepStrictEqual(engine.splitSurveyQuantityUnit(text, areaItem), { unitId: "standard", quantityText: "6.9", isStandardUnit: true }, text);
+}
+assert.deepStrictEqual(engine.splitSurveyQuantityUnit("110,000㎡", areaItem), { unitId: "base", quantityText: "110000", isStandardUnit: false });
+assert.strictEqual(engine.convertSurveyQuantity(1, "", areaItem).compatible, false);
+assert.strictEqual(engine.convertSurveyQuantity(-6.9, "standard", areaItem).quantity, null);
+assert.strictEqual(engine.convertSurveyQuantity("0.0009999", "base", areaItem).quantity, 0.0009999);
+const analyzeText = (text) => engine.analyze([{ text }], surveyMaster, consultingMaster, jurisdictions);
+const commonSurveyRow = "路線測量 横断測量";
+// Exercise both common table layouts against every released national survey
+// item. Three small standard units can give a non-integral converted amount.
+for (const year of [6, 7, 8]) {
+  const master = require("../data/master-standard-r" + year + ".json");
+  for (const standard of [false, true]) {
+    const text = master.workItems.map((item) =>
+      [item.code, item.name, (standard ? String(item.standardQuantity) : "") + item.unit, "3"].join(" ")).join("\n");
+    const candidates = engine.analyze([{ text }], master, consultingMaster, jurisdictions).candidates;
+    const actual = candidates.filter((item) => item.kind === "survey").map((item) => [item.lineIndex, item.code, item.quantity]);
+    const expected = master.workItems.map((item, i) => [i, item.code, Number((3 * (standard ? item.standardQuantity : 1)).toFixed(6))]);
+    assert.deepStrictEqual(actual, expected, "R" + year + " 測量全項目 " + (standard ? "標準数量・単位" : "単位") + "→数量の順");
+  }
+}
+const repeat = analyzeText([commonSurveyRow + " km 5.5", commonSurveyRow + " km 5.5"].join("\n")).candidates;
+assert.deepStrictEqual(repeat.map((row) => [row.lineIndex, row.code, row.quantity]), [[0, "4-1-10", 5.5], [1, "4-1-10", 5.5]]);
+assert.strictEqual(analyzeText(commonSurveyRow + " 100m").candidates[0].quantity, 0.1);
+for (const text of [commonSurveyRow + " -1km", commonSurveyRow + " 1/500km", commonSurveyRow + " 2 3 km",
+  commonSurveyRow + " 5km 6km", commonSurveyRow + " ▲3km", commonSurveyRow + " 100m 3km",
+  "間接調査費 -10,000円", "間接調査費 ▲10,000円", "間接調査費 12,34円", "間接調査費 1,000円 2,000円",
+  "地質解析 主任技師 -0.75人日", "設計計算 技師A ▲1.5人日",
+  "2級基準点測量 新点10点 伐採有り", "用地測量 公図等の転写 10,000m²"]) {
+  assert.deepStrictEqual(analyzeText(text).candidates, [], text);
+}
+for (const text of ["作業計画 1業務", "現地踏査 １ 業務", "設計 1業務", "業務着手時 業務"]) {
+  assert.strictEqual(analyzeText(text).metadata.autoProjectName, "", text);
+}
+
 const ocrResult = engine.analyze([{ ...pages[0], method: "ocr" }], surveyMaster, consultingMaster, jurisdictions);
 assert.ok(ocrResult.warnings.some((warning) => warning.includes("OCR")), "OCRページは原文照合警告を出す");
 
@@ -208,5 +259,8 @@ const ocrCellLayout = reader.ocrLinesToLayout({ blocks: [{ paragraphs: [{ lines:
 ] }] }] }] }, 1000, 1400);
 assert.deepStrictEqual(ocrCellLayout.map((part) => part.text), ["公図等の転写", "10,000㎡", "11"], "OCRでも離れた表セルを文字ブロックへ分ける");
 assert.ok(ocrCellLayout.every((part) => part.contextText === "公図等の転写 10,000㎡ 11"), "OCR文字ブロックにも同じ横行の全文を保持する");
+const paragraphLines = [1, 2].map((n) => ({ lines: [{ words: [{ text: "打合せ", bbox: { x0: 5, x1: 60, y0: n * 80, y1: n * 80 + 15 } }] }] }));
+const paragraphs = reader.ocrLinesToLayout({ blocks: [{ paragraphs: paragraphLines }] }, 500, 500);
+assert.deepStrictEqual(paragraphs.map((x) => [x.rowIndex, x.contextText]), [[0, "打合せ"], [1, "打合せ"]]);
 
 console.log("OK: document PDF/OCR extraction and review candidate checks passed");

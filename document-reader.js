@@ -34,7 +34,7 @@
 
   function textItemsToLines(items) {
     return textItemRows(items)
-      .map((row) => row.cells.map((cell) => cell.text).join(" ").replace(/\s+/g, " ").trim())
+      .map((row) => segmentPdfRow(row).map((cell) => cell.text).join(" ").replace(/\s+/g, " ").trim())
       .filter(Boolean).join("\n");
   }
 
@@ -83,8 +83,8 @@
     if (!viewport || typeof viewport.convertToViewportPoint !== "function") return [];
     const parts = [];
     textItemRows(items).forEach((row, rowIndex) => {
-      const contextText = row.cells.map((cell) => cell.text).join(" ").replace(/\s+/g, " ").trim();
       const groups = segmentPdfRow(row);
+      const contextText = groups.map((group) => group.text).join(" ").replace(/\s+/g, " ").trim();
       groups.forEach((group, segmentIndex) => {
         const boxes = group.cells.map((cell) => {
           const point = viewport.convertToViewportPoint(cell.x, cell.y);
@@ -104,10 +104,11 @@
 
   function ocrLinesToLayout(data, width, height) {
     const lines = [];
+    let nextRow = 0;
     (data?.blocks || []).forEach((block) => {
       (block.paragraphs || []).forEach((paragraph) => {
-        (paragraph.lines || []).forEach((line, rowIndex) => {
-          const contextText = String(line.text || "").replace(/\s+/g, " ").trim();
+        (paragraph.lines || []).forEach((line) => {
+          let contextText = String(line.text || "").replace(/\s+/g, " ").trim();
           const words = (line.words || []).filter((word) => {
             const box = word.bbox || {};
             return String(word.text || "").trim() && Number.isFinite(box.x0) && Number.isFinite(box.y0) && Number.isFinite(box.x1) && Number.isFinite(box.y1);
@@ -131,6 +132,8 @@
             if (!contextText || !Number.isFinite(box.x0) || !Number.isFinite(box.y0) || !Number.isFinite(box.x1) || !Number.isFinite(box.y1)) return;
             groups.push({ text: contextText, x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 });
           }
+          if (!contextText) contextText = groups.map((group) => group.text).join(" ");
+          const rowIndex = nextRow++;
           groups.forEach((group, segmentIndex) => {
             lines.push({ text: group.text, contextText, rowIndex, segmentIndex, segmentCount: groups.length, ...normalizedBox(group.x0 - 3, group.y0 - 2, group.x1 - group.x0 + 6, group.y1 - group.y0 + 4, width, height) });
           });
@@ -145,7 +148,10 @@
       const existing = document.querySelector(`script[data-document-reader="${src}"]`);
       if (existing) {
         if (existing.dataset.loaded === "true") resolve();
-        else existing.addEventListener("load", resolve, { once: true });
+        else {
+          existing.addEventListener("load", resolve, { once: true });
+          existing.addEventListener("error", () => reject(new Error("OCRプログラムを取得できませんでした。")), { once: true });
+        }
         return;
       }
       const script = document.createElement("script");
@@ -154,7 +160,10 @@
       script.crossOrigin = "anonymous";
       script.dataset.documentReader = src;
       script.addEventListener("load", () => { script.dataset.loaded = "true"; resolve(); }, { once: true });
-      script.addEventListener("error", () => reject(new Error("OCRプログラムを取得できませんでした。ネット接続を確認して、もう一度ファイルを読み込んでください。")), { once: true });
+      script.addEventListener("error", () => {
+        script.remove();
+        reject(new Error("OCRプログラムを取得できませんでした。ネット接続を確認して、もう一度ファイルを読み込んでください。"));
+      }, { once: true });
       document.head.appendChild(script);
     });
   }
@@ -162,7 +171,7 @@
   async function createOcrWorker(onStatus) {
     if (!root.Tesseract) await loadScript(TESSERACT_SCRIPT);
     report(onStatus, "日本語OCRを準備しています…", 0);
-    return root.Tesseract.createWorker(["jpn", "eng"], 1, {
+    return root.Tesseract.createWorker(["eng", "jpn"], 1, {
       workerPath: TESSERACT_WORKER,
       corePath: TESSERACT_CORE,
       langPath: TESSERACT_LANG,
@@ -176,7 +185,7 @@
     const original = page.getViewport({ scale: 1 });
     const maxDimension = 2600;
     const scale = Math.min(2.2, maxDimension / Math.max(original.width, original.height));
-    const viewport = page.getViewport({ scale: Math.max(1.35, scale) });
+    const viewport = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
@@ -192,9 +201,30 @@
     if (file.size > MAX_FILE_BYTES) throw new Error("30MBを超える資料は読み込めません。分割して取り込んでください。");
     const type = String(file.type || "").toLowerCase();
     const extension = String(file.name || "").toLowerCase().split(".").pop();
-    if (!type.includes("pdf") && !type.startsWith("image/") && !["pdf", "png", "jpg", "jpeg", "webp"].includes(extension)) {
+    if (type && type !== "application/octet-stream"
+      ? !["application/pdf", "image/png", "image/jpeg", "image/webp"].includes(type)
+      : !["pdf", "png", "jpg", "jpeg", "webp"].includes(extension)) {
       throw new Error("PDF、PNG、JPEG、WebPのいずれかを選択してください。");
     }
+  }
+
+  async function recognizeCanvas(worker, canvas) {
+    // OCR and the overlay must use the same image orientation and coordinates.
+    const { data } = await worker.recognize(canvas, { rotateAuto: false }, { blocks: true, text: true });
+    const lines = ocrLinesToLayout(data, canvas.width, canvas.height);
+    const text = lines.filter((line) => line.segmentIndex === 0).map((line) => line.contextText).join("\n")
+      || String(data?.text || "").trim();
+    return { lines, text };
+  }
+
+  async function hasScannedContent(page, pdfjs, text) {
+    // A printed page number or stamp can be the only selectable text on a scan.
+    // Keep short native pages intact when there is no image to recognize.
+    if (text.replace(/\s+/g, "").length >= 20) return false;
+    const ops = pdfjs.OPS;
+    const images = new Set([ops.paintImageXObject, ops.paintInlineImageXObject, ops.paintImageXObjectRepeat].filter(Number.isInteger));
+    const list = await page.getOperatorList();
+    return list.fnArray.some((op) => images.has(op));
   }
 
   async function readPdf(file, onStatus) {
@@ -211,11 +241,11 @@
       cMapPacked: true,
       standardFontDataUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/standard_fonts/"
     });
-    const pdf = await documentTask.promise;
-    if (pdf.numPages > MAX_PAGES) throw new Error(`全${pdf.numPages}ページです。安全のため1回60ページ以下に分割してください。`);
     const pages = [];
     let ocrWorker = null;
     try {
+      const pdf = await documentTask.promise;
+      if (pdf.numPages > MAX_PAGES) throw new Error(`全${pdf.numPages}ページです。安全のため1回60ページ以下に分割してください。`);
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
         report(onStatus, `PDF ${pageNumber}/${pdf.numPages}ページを解析しています…`, (pageNumber - 1) / pdf.numPages);
         const page = await pdf.getPage(pageNumber);
@@ -224,12 +254,21 @@
         let method = "text";
         const rendered = await renderPage(page);
         let previewLines = textItemsToLayout(content.items, rendered.viewport);
-        if (text.replace(/\s/g, "").length < 20) {
-          if (!ocrWorker) ocrWorker = await createOcrWorker(onStatus);
-          const result = await ocrWorker.recognize(rendered.canvas, { rotateAuto: true }, { blocks: true, text: true });
-          text = String(result?.data?.text || "").trim();
-          method = "ocr";
-          previewLines = ocrLinesToLayout(result?.data, rendered.canvas.width, rendered.canvas.height);
+        let ocrWarning = "";
+        const needsOcr = !text || !previewLines.length;
+        if (needsOcr || await hasScannedContent(page, pdfjs, text)) {
+          try {
+            if (!ocrWorker) ocrWorker = await createOcrWorker(onStatus);
+            const result = await recognizeCanvas(ocrWorker, rendered.canvas);
+            if (needsOcr || (result.lines.length && result.text.replace(/\s/g, "").length > text.replace(/\s/g, "").length)) {
+              text = result.text;
+              method = "ocr";
+              previewLines = result.lines;
+            }
+          } catch (error) {
+            if (needsOcr) throw error;
+            ocrWarning = "画像部分のOCRに失敗したため、文字データのみ選択できます。";
+          }
         }
         const preview = {
           width: rendered.canvas.width,
@@ -237,26 +276,39 @@
           imageDataUrl: rendered.canvas.toDataURL("image/jpeg", 0.88),
           lines: previewLines
         };
-        pages.push({ pageNumber, text, method, preview });
+        pages.push({ pageNumber, text, method, preview, ocrWarning });
         rendered.canvas.width = 1;
         rendered.canvas.height = 1;
         page.cleanup();
       }
     } finally {
-      if (ocrWorker) await ocrWorker.terminate();
-      await pdf.destroy();
+      try { if (ocrWorker) await ocrWorker.terminate(); }
+      finally { await documentTask.destroy(); }
     }
     return pages;
   }
 
   async function readImage(file, onStatus) {
-    const worker = await createOcrWorker(onStatus);
+    const image = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    let worker;
     try {
+      const scale = Math.min(1, 3000 / Math.max(image.width, image.height));
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext("2d", { alpha: false });
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      worker = await createOcrWorker(onStatus);
       report(onStatus, "写真をOCRで解析しています…", 0.05);
-      const result = await worker.recognize(file, { rotateAuto: true });
-      return [{ pageNumber: 1, text: String(result?.data?.text || "").trim(), method: "ocr" }];
+      const { text, lines } = await recognizeCanvas(worker, canvas);
+      const preview = { width: canvas.width, height: canvas.height, imageDataUrl: canvas.toDataURL("image/jpeg", 0.88), lines };
+      return [{ pageNumber: 1, text, method: "ocr", preview }];
     } finally {
-      await worker.terminate();
+      image.close();
+      canvas.width = canvas.height = 1;
+      if (worker) await worker.terminate();
     }
   }
 

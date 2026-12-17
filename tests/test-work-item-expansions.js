@@ -31,6 +31,11 @@ const totals = expansion.items.reduce((sum, item) => {
 }, {});
 Object.keys(totals).forEach((role) => { totals[role] = Math.round(totals[role] * 10) / 10; });
 assert.deepStrictEqual(totals, { surveyEngineer: 30.2, surveyAssistantEngineer: 31.5, surveyChief: 0.5, surveyAssistant: 20 }, "8工程の合計人工が公式改定表と旧集約行に一致する");
-assert.ok(expansion.sourceUrl.includes("mlit.go.jp/tec/content/001984600.pdf"), "国交省令和8年度改定資料を出典にする");
+assert.strictEqual(expansion.sourceUrl, "https://www.mlit.go.jp/tec/content/001867427.pdf#page=13", "国交省の令和8年度欄・改定内容（1）の該当表に直接リンクする");
+for (const item of expansion.items) {
+  assert.strictEqual(item.source.url, expansion.sourceUrl);
+  assert.strictEqual(item.source.label, expansion.sourceLabel);
+  assert.strictEqual(item.source.standardPage, 13);
+}
 
 console.log("OK: R8 UAV laser detailed work item expansion checks passed");

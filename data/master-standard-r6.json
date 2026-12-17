@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "standard-r6-2024",
-  "masterVersion": "2024.national-reference.1",
+  "masterVersion": "2024.national-reference.2",
   "jurisdictionCode": "mlit",
   "jurisdictionName": "国土交通省（全国標準）",
   "jurisdictionType": "national",
@@ -91,7 +91,7 @@
     "componentAmount": "floor-yen",
     "adjustedUnitPrice": "floor-yen",
     "surveyUnitPriceSignificantDigits": 4,
-    "businessPriceUnit": 1000
+    "businessPriceUnit": 10000
   },
   "safetyRates": [
     {
@@ -1606,7 +1606,83 @@
         "note": "観測距離700km以下"
       },
       "conditionFormula": null,
-      "correctionRules": [],
+      "correctionRules": [
+        {
+          "id": "levelRegion",
+          "label": "道路区分・地域・地形（3-3-1）",
+          "options": [
+            {
+              "label": "道路上／大市街地／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地甲／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／丘陵地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／市街地乙／低山地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路上／都市近郊／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／都市近郊／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／都市近郊／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／耕地／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／耕地／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／耕地／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／原野／平地",
+              "rate": 0.3
+            },
+            {
+              "label": "道路上／原野／丘陵地",
+              "rate": 0.4
+            },
+            {
+              "label": "道路上／原野／低山地",
+              "rate": 0.5
+            },
+            {
+              "label": "道路上／森林／低山地",
+              "rate": 0.6
+            },
+            {
+              "label": "道路上／森林／高山地",
+              "rate": 0.7
+            }
+          ],
+          "note": "主に既設道路沿いの水準路線は道路上を選択します。道路外は3・4級のみです。",
+          "source": {
+            "url": "https://www.mlit.go.jp/common/001122923.pdf",
+            "physicalPage": 30
+          }
+        }
+      ],
       "quantityFormula": null,
       "source": {
         "standardPage": null,
@@ -1649,7 +1725,83 @@
         "note": "観測距離100km以下"
       },
       "conditionFormula": null,
-      "correctionRules": [],
+      "correctionRules": [
+        {
+          "id": "levelRegion",
+          "label": "道路区分・地域・地形（3-3-1）",
+          "options": [
+            {
+              "label": "道路上／大市街地／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地甲／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／丘陵地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／市街地乙／低山地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路上／都市近郊／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／都市近郊／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／都市近郊／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／耕地／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／耕地／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／耕地／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／原野／平地",
+              "rate": 0.3
+            },
+            {
+              "label": "道路上／原野／丘陵地",
+              "rate": 0.4
+            },
+            {
+              "label": "道路上／原野／低山地",
+              "rate": 0.5
+            },
+            {
+              "label": "道路上／森林／低山地",
+              "rate": 0.6
+            },
+            {
+              "label": "道路上／森林／高山地",
+              "rate": 0.7
+            }
+          ],
+          "note": "主に既設道路沿いの水準路線は道路上を選択します。道路外は3・4級のみです。",
+          "source": {
+            "url": "https://www.mlit.go.jp/common/001122923.pdf",
+            "physicalPage": 30
+          }
+        }
+      ],
       "quantityFormula": null,
       "source": {
         "standardPage": null,
@@ -1692,7 +1844,111 @@
         "note": "観測距離50km以下"
       },
       "conditionFormula": null,
-      "correctionRules": [],
+      "correctionRules": [
+        {
+          "id": "levelRegion",
+          "label": "道路区分・地域・地形（3-3-1）",
+          "options": [
+            {
+              "label": "道路上／大市街地／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地甲／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／丘陵地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／市街地乙／低山地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路上／都市近郊／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／都市近郊／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／都市近郊／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／耕地／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／耕地／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／耕地／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／原野／平地",
+              "rate": 0.3
+            },
+            {
+              "label": "道路上／原野／丘陵地",
+              "rate": 0.4
+            },
+            {
+              "label": "道路上／原野／低山地",
+              "rate": 0.5
+            },
+            {
+              "label": "道路上／森林／低山地",
+              "rate": 0.6
+            },
+            {
+              "label": "道路上／森林／高山地",
+              "rate": 0.7
+            },
+            {
+              "label": "道路外／都市近郊／平地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路外／耕地／平地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路外／耕地／丘陵地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路外／原野／丘陵地",
+              "rate": 0.6
+            },
+            {
+              "label": "道路外／原野／低山地",
+              "rate": 0.7
+            },
+            {
+              "label": "道路外／森林／低山地",
+              "rate": 0.8
+            },
+            {
+              "label": "道路外／森林／高山地",
+              "rate": 0.9
+            }
+          ],
+          "note": "主に既設道路沿いの水準路線は道路上を選択します。道路外は3・4級のみです。",
+          "source": {
+            "url": "https://www.mlit.go.jp/common/001122923.pdf",
+            "physicalPage": 30
+          }
+        }
+      ],
       "quantityFormula": null,
       "source": {
         "standardPage": null,
@@ -1735,7 +1991,111 @@
         "note": "観測距離20km以下"
       },
       "conditionFormula": null,
-      "correctionRules": [],
+      "correctionRules": [
+        {
+          "id": "levelRegion",
+          "label": "道路区分・地域・地形（3-3-1）",
+          "options": [
+            {
+              "label": "道路上／大市街地／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地甲／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／平地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／市街地乙／丘陵地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／市街地乙／低山地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路上／都市近郊／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／都市近郊／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／都市近郊／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／耕地／平地",
+              "rate": -0.1
+            },
+            {
+              "label": "道路上／耕地／丘陵地",
+              "rate": 0
+            },
+            {
+              "label": "道路上／耕地／低山地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路上／原野／平地",
+              "rate": 0.3
+            },
+            {
+              "label": "道路上／原野／丘陵地",
+              "rate": 0.4
+            },
+            {
+              "label": "道路上／原野／低山地",
+              "rate": 0.5
+            },
+            {
+              "label": "道路上／森林／低山地",
+              "rate": 0.6
+            },
+            {
+              "label": "道路上／森林／高山地",
+              "rate": 0.7
+            },
+            {
+              "label": "道路外／都市近郊／平地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路外／耕地／平地",
+              "rate": 0.1
+            },
+            {
+              "label": "道路外／耕地／丘陵地",
+              "rate": 0.2
+            },
+            {
+              "label": "道路外／原野／丘陵地",
+              "rate": 0.6
+            },
+            {
+              "label": "道路外／原野／低山地",
+              "rate": 0.7
+            },
+            {
+              "label": "道路外／森林／低山地",
+              "rate": 0.8
+            },
+            {
+              "label": "道路外／森林／高山地",
+              "rate": 0.9
+            }
+          ],
+          "note": "主に既設道路沿いの水準路線は道路上を選択します。道路外は3・4級のみです。",
+          "source": {
+            "url": "https://www.mlit.go.jp/common/001122923.pdf",
+            "physicalPage": 30
+          }
+        }
+      ],
       "quantityFormula": null,
       "source": {
         "standardPage": null,
@@ -3301,11 +3661,10 @@
             "205-250|100": 0,
             "250-300|100": 0.1
           },
-          "note": "標準は中心線から左右各30m（全幅60m）、測点間隔20m。幅と間隔の組合せを表3.4で補正します。",
+          "note": "標準は中心線から左右各30m（全幅60m）、測点間隔20m。幅と間隔の組合せを表4.3で補正します。",
           "source": {
-            "url": "https://www.mlit.go.jp/common/001068098.pdf",
-            "printedPage": "1-2-49",
-            "physicalPage": 68
+            "url": "https://www.mlit.go.jp/common/001122923.pdf",
+            "physicalPage": 47
           }
         }
       ],
@@ -3737,7 +4096,13 @@
       "precisionRate": 0.1,
       "precisionEligible": false,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "note": "流心延長30km以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 48
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -3776,7 +4141,15 @@
       "precisionRate": 0.1,
       "precisionEligible": false,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "maximum": 30,
+        "unit": "km",
+        "note": "流心延長30km以下。10kmを超える場合は10km分の歩掛を適用",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 48
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -3793,7 +4166,8 @@
         "step": 0.001,
         "min": 0.001,
         "status": "audited-2026-08-24"
-      }
+      },
+      "quantityCap": 10
     },
     {
       "code": "5-1-3",
@@ -3815,7 +4189,15 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "maximum": 100,
+        "unit": "点",
+        "note": "距離標設置数100点以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 51
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -3854,7 +4236,15 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "maximum": 30,
+        "unit": "km",
+        "note": "測量延長30km以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 51
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -3893,7 +4283,15 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "maximum": 30,
+        "unit": "km",
+        "note": "定期縦断測点間隔50～200m、流心延長30km以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 54
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -3933,14 +4331,27 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "note": "平均測量幅2～800m、定期横断測点間隔50～200m、流心延長30km以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 56
+        }
+      },
       "conditionFormula": {
-        "label": "測量幅（水面幅を含めない）",
+        "label": "平均測量幅（平地）",
         "unit": "m",
         "default": 400,
         "a": 0.0025,
         "b": 0,
-        "note": "断面数÷10×測量幅÷400mで比例計算します。測点間隔・流心延長による補正は行いません。"
+        "minimum": 2,
+        "maximum": 800,
+        "cap": 450,
+        "note": "水面幅を除いた左右の合計幅（B1＋B2）を入力します。450mを超え800m以下の場合は450mと同じ歩掛です。",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 66
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4016,14 +4427,26 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "note": "平均測量幅0～100m、定期横断測点間隔50～200m、流心延長30km以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 60
+        }
+      },
       "conditionFormula": {
-        "label": "測量幅（全幅）",
+        "label": "平均測量幅（山地）",
         "unit": "m",
         "default": 100,
         "a": 0.01,
         "b": 0,
-        "note": "断面数÷10×測量幅÷100mで比例計算します。測点間隔・流心延長による補正は行いません。"
+        "minimum": 0,
+        "maximum": 100,
+        "note": "水深1m未満は全幅B、1m以上は全幅から水面幅を引いたB−Wを入力します。",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001387356.pdf",
+          "physicalPage": 1
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4062,14 +4485,26 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "note": "平均測量幅0～200m、定期横断測点間隔50～200m、流心延長30km以下。直接水準が不可能で勾配10%以上の傾斜が連続する区間に限る",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 62
+        }
+      },
       "conditionFormula": {
-        "label": "測量幅（全幅）",
+        "label": "平均測量幅（山地）",
         "unit": "m",
         "default": 100,
         "a": 0.01,
         "b": 0,
-        "note": "断面数÷10×測量幅÷100mで比例計算します。測点間隔・流心延長による補正は行いません。"
+        "minimum": 0,
+        "maximum": 200,
+        "note": "水深1m未満は全幅B、1m以上は全幅から水面幅を引いたB−Wを入力します。",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001387356.pdf",
+          "physicalPage": 1
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4109,7 +4544,15 @@
       "precisionRate": 0.1,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "maximum": 10,
+        "unit": "km",
+        "note": "法線測量測点間隔20～50m、流心延長10km以下",
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 64
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -4195,7 +4638,12 @@
         "default": 150,
         "a": 0.003,
         "b": 0.55,
-        "note": "ダム・貯水池：補正係数 y=0.003W+0.55（小数第2位）"
+        "note": "ダム・貯水池：補正係数 y=0.003W+0.55（小数第2位）。400mを超える場合は別途計上します。",
+        "maximum": 400,
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 69
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4243,7 +4691,12 @@
         "default": 150,
         "a": 0.003,
         "b": 0.55,
-        "note": "ダム・貯水池：補正係数 y=0.003W+0.55（小数第2位）"
+        "note": "ダム・貯水池：補正係数 y=0.003W+0.55（小数第2位）。400mを超える場合は別途計上します。",
+        "maximum": 400,
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 69
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4291,7 +4744,12 @@
         "default": 100,
         "a": 0.0035,
         "b": 0.65,
-        "note": "河川：補正係数 y=0.0035W+0.65（小数第2位）"
+        "note": "河川：補正係数 y=0.0035W+0.65（小数第2位）。400mを超える場合は別途計上します。",
+        "maximum": 400,
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 72
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4339,7 +4797,12 @@
         "default": 100,
         "a": 0.0035,
         "b": 0.65,
-        "note": "河川：補正係数 y=0.0035W+0.65（小数第2位）"
+        "note": "河川：補正係数 y=0.0035W+0.65（小数第2位）。400mを超える場合は別途計上します。",
+        "maximum": 400,
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 72
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4387,7 +4850,12 @@
         "default": 700,
         "a": 0.0002,
         "b": 0.86,
-        "note": "海岸：補正係数 y=0.0002W+0.86（小数第2位）"
+        "note": "海岸：補正係数 y=0.0002W+0.86（小数第2位）。1500mを超える場合は別途計上します。",
+        "maximum": 1500,
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 75
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -4435,7 +4903,12 @@
         "default": 700,
         "a": 0.0002,
         "b": 0.86,
-        "note": "海岸：補正係数 y=0.0002W+0.86（小数第2位）"
+        "note": "海岸：補正係数 y=0.0002W+0.86（小数第2位）。1500mを超える場合は別途計上します。",
+        "maximum": 1500,
+        "source": {
+          "url": "https://www.mlit.go.jp/common/001122923.pdf",
+          "physicalPage": 75
+        }
       },
       "correctionRules": [],
       "quantityFormula": null,
@@ -5911,7 +6384,7 @@
         },
         {
           "id": "scale",
-          "label": "縮尺（7-2/7-4）",
+          "label": "縮尺（7-4-3）",
           "options": [
             {
               "label": "縮尺1/250",
@@ -5923,9 +6396,13 @@
             },
             {
               "label": "縮尺1/1000",
-              "rate": -0.1
+              "rate": -0.2
             }
-          ]
+          ],
+          "source": {
+            "url": "https://www.mlit.go.jp/common/001122923.pdf",
+            "physicalPage": 94
+          }
         }
       ],
       "quantityFormula": null,
@@ -8147,7 +8624,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8191,7 +8672,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8226,7 +8711,15 @@
       "precisionRate": 0.03,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "minimum": 100,
+        "unit": "km²",
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -8263,7 +8756,15 @@
       "precisionRate": 0.03,
       "precisionEligible": true,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "minimum": 100,
+        "unit": "km²",
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -8307,7 +8808,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8348,7 +8853,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8389,7 +8898,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8431,7 +8944,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8472,7 +8989,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8513,7 +9034,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8555,7 +9080,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "作業面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 10
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8597,7 +9126,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8643,7 +9176,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8680,7 +9217,15 @@
       "precisionRate": 0,
       "precisionEligible": false,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "minimum": 100,
+        "unit": "km²",
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -8718,7 +9263,15 @@
       "precisionRate": 0,
       "precisionEligible": false,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "minimum": 100,
+        "unit": "km²",
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -8756,7 +9309,15 @@
       "precisionRate": 0,
       "precisionEligible": false,
       "precisionRateOptions": null,
-      "applicability": null,
+      "applicability": {
+        "minimum": 100,
+        "unit": "km²",
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
+      },
       "conditionFormula": null,
       "correctionRules": [],
       "quantityFormula": null,
@@ -8800,7 +9361,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8843,7 +9408,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8887,7 +9456,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8930,7 +9503,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -8973,7 +9550,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -9017,7 +9598,11 @@
       "applicability": {
         "minimum": 100,
         "unit": "km²",
-        "note": "計測面積100km²以上"
+        "note": "計測面積100km²以上",
+        "source": {
+          "url": "https://www.mlit.go.jp/tec/content/001589929.pdf",
+          "physicalPage": 11
+        }
       },
       "conditionFormula": null,
       "correctionRules": [],
@@ -9327,6 +9912,18 @@
     {
       "label": "令和6年度 国土交通省 設計業務委託等技術者単価",
       "url": "https://www.mlit.go.jp/tec/content/001724089.pdf"
+    },
+    {
+      "label": "国土交通省 参考資料 総則（端数処理・業務価格）",
+      "url": "https://www.mlit.go.jp/common/001082359.pdf#page=2"
+    },
+    {
+      "label": "国土交通省 測量業務標準歩掛（水準・路線・河川・深浅・用地）",
+      "url": "https://www.mlit.go.jp/common/001122923.pdf"
+    },
+    {
+      "label": "国土交通省 河川横断測量の山地測量幅",
+      "url": "https://www.mlit.go.jp/common/001387356.pdf#page=1"
     }
   ],
   "audit": {

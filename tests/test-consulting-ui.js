@@ -72,7 +72,7 @@ assert.ok(ui.includes("人工入力の行があります"), "未確認人工を�
 assert.ok(ui.includes("市場単価による積算") && ui.includes("consultingMarketUnitPrice"), "地質一般を人工比例にせず市場単価で計算する");
 assert.ok(html.includes("未入力の0円"), "0円を不要と誤認しない注意を表示する");
 assert.ok(engine.includes("alpha / Math.max") && engine.includes("beta / Math.max"), "設計方式をその他原価と一般管理費に分ける");
-assert.ok(engine.includes("geologyTarget * geologyOverheadRate"), "地質一般方式を独立計算する");
+assert.ok(engine.includes("geologyTarget * Math.round(geologyOverheadRate * 10) / 1000"), "地質一般方式を独立計算し率は0.1%単位で乗じる");
 assert.ok(engine.includes("surveyPlanningBusinessPrice") && engine.includes("surveyRulesByYear"), "測量職種の調査計画を年度別測量経費方式で計算する");
 assert.ok(app.includes("draft.consulting?.lines?.length"), "設計・調査だけの案件も新規作成時に確認する");
 assert.ok(ui.includes("scopeConditionMemory") && ui.includes("applyInheritedConditions") && ui.includes("rememberCurrentConditions"), "設計・調査計画・地質は業務別に最後の適用条件を次項目へ継承する");
@@ -82,7 +82,7 @@ assert.ok(ui.includes("rememberCurrentConditions();") && ui.includes("conditionV
 assert.ok(ui.includes('data-condition-label="${h(item.text)}"') && ui.includes('`adjustment:${String(input.dataset.conditionLabel'), "設計・調査計画・地質の汎用補正も意味ラベルで業務別に継承する");
 assert.ok(ui.includes('event.target.classList.contains("consulting-family-adjustment")'), "汎用補正の手動変更を即時に次項目の継承値へ更新する");
 assert.ok(ui.includes("syncScopeWorkflow") && ui.includes("workflowState().keywords") && ui.includes("workflowState().groups"), "設計等のキーワード・作業区分を案件復元後も維持する");
-assert.ok(app.includes('dataset.mode !== "consulting"'), "総合帳票を測量帳票で上書きしない");
+assert.ok(app.includes('combined.renderCombinedReport()') && ui.includes('app.openReportView("combined")'), "総合帳票の作成先を専用プレビューに切り替える");
 assert.ok(ui.includes("t.surveyBusinessPrice") && ui.includes("t.designBusinessPrice") && ui.includes("t.geologyBusinessPrice"), "3区分を総合帳票へ合算する");
 assert.ok(ui.includes('header("積 上 費 用 台 帳")') && !ui.includes("適 用 条 件 ・ 積 上 費 用 台 帳"), "設計等帳票から適用通知・特記仕様の確認表を外す");
 assert.ok(ui.includes('__qa_report") === "consulting"') && ui.includes("renderPrintDocument(currentResult())"), "公開HTTPSから総合3帳票を実PDF検査できる匿名QA入口を持つ");

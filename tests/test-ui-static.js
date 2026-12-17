@@ -12,7 +12,7 @@ const documentImport = fs.readFileSync(path.join(root, "document-import.js"), "u
 const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 const analytics = fs.readFileSync(path.join(root, "analytics.js"), "utf8");
 const nationalMasters = fs.readFileSync(path.join(root, "data", "national-standard-masters.js"), "utf8");
-const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+const ids = new Set([...(html + app).matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 const referenced = new Set([...app.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]));
 const missing = [...referenced].filter((id) => !ids.has(id));
 
@@ -57,7 +57,7 @@ assert.ok(app.includes("line-condition"), "水面幅条件入力が結線され�
 assert.ok(app.includes("line-rule"), "規定変化率選択が結線されている");
 assert.ok(app.includes("line-manual-price"), "個別単価入力が結線されている");
 assert.ok(app.includes('class="line-code table-item-select"') && app.includes('classList.contains("line-code")'), "追加済み作業項目をクリックして変更できる");
-assert.ok(app.includes("line.correctionSelections = {}") && app.includes("line.manualUnitPrice = 0"), "作業項目変更時に旧項目固有の補正と手動単価を引き継がない");
+assert.ok(app.includes("Object.assign(line, inheritedSurveyConditions(item))") && app.includes("line.manualUnitPrice = 0"), "作業項目変更時に旧項目固有の補正と手動単価を引き継がない");
 assert.ok(app.includes("calc-detail"), "項目ごとの計算根拠表示がある");
 for (const id of ["guideSourceYear", "guideSourceLedgerSummary", "guideSourceLedgerBody"]) assert.ok(html.includes(`id="${id}"`), `${id}で年度別公式PDF台帳を表示する`);
 assert.ok(app.includes("renderGuideSourceLedger") && app.includes("surveySourceUsage") && app.includes("surveyMaster.sourceLinks"), "測量マスターが実際に使用・照合するPDFだけを年度別表示する");
@@ -128,7 +128,7 @@ for (const section of ["quote", "summary", "breakdown", "unitDetail", "condition
 for (const renderer of ["renderQuoteReport", "renderSummaryReport", "renderBreakdownReport", "renderUnitDetailReport", "renderConditionsReport"]) {
   assert.ok(app.includes(`function ${renderer}`), `${renderer}が実装されている`);
 }
-assert.ok(app.includes('window.addEventListener("beforeprint"') && app.includes('dataset.mode !== "consulting"') && app.includes("renderPrintDocument()"), "印刷直前に帳票種別を守って最新結果から再生成する");
+assert.ok(app.includes('window.addEventListener("beforeprint"') && app.includes('combined.renderCombinedReport()') && app.includes('suggestedReport(document.body.dataset.businessScope)') && app.includes("renderPrintDocument()"), "印刷直前に帳票種別を守って最新結果から再生成する");
 assert.ok(css.includes("@page { size: A4 portrait"), "A4縦のページ設定がある");
 assert.ok(css.includes("table-header-group"), "複数ページで表頭を繰り返す設定がある");
 assert.ok(css.includes(".workspace-main, .master-layout { display: grid; min-width: 0;"), "狭い画面で積算表がページ全体を横へ押し出さない");
@@ -140,7 +140,7 @@ assert.ok(html.includes('class="table-scroll survey-table-scroll"'), "測量内�
 assert.ok(css.includes(".survey-estimate-table tbody tr { position: relative; display: grid;") && css.includes(".survey-estimate-table tbody td:nth-child(3) { grid-column: 1 / -1;"), "スマホでは測量内訳をカード化して条件欄を全幅表示する");
 assert.ok(css.includes(".consulting-table tbody tr, .additional-cost-table tbody tr { position: relative; display: grid;") && css.includes(".consulting-table thead, .additional-cost-table thead { display: none;"), "スマホでは設計・調査計画・地質と積上費用もカード表示する");
 assert.ok(html.includes('http-equiv="Content-Security-Policy"') && html.includes("object-src 'none'") && html.includes('name="referrer"'), "外部解析依存を許可先限定し埋込みと参照元漏えいを抑止する");
-assert.ok(app.includes("function validatedQuantity") && app.includes("規則外の数量") && !app.includes("数量${correctedQuantities}件を許容桁に補正"), "読込時の規則外数量を標準数量へ自動補完しない");
+assert.ok(app.includes("function validatedQuantity") && app.includes("line.inputPending ? null : validatedQuantity(line.quantity, item, master)") && app.includes("quantity, inputPending: quantity == null") && !app.includes("数量${correctedQuantities}件を許容桁に補正"), "読込時の規則外数量を標準数量へ自動補完しない");
 assert.ok(css.includes(".survey-estimate-table .mini-field select { width: 100%; max-width: none; min-width: 0;"), "スマホの補正条件選択を省略幅へ縮めない");
 assert.ok(html.includes('id="draftRecoveryPanel"'), "前回データの復元案内がある");
 assert.ok(html.includes('id="restoreDraftButton"'), "前回データを明示操作で復元できる");
@@ -175,7 +175,7 @@ assert.ok(html.includes('id="consultingDays"') && !html.includes('id="consulting
 assert.ok(!html.includes('id="consultingPresetMultiplier"') && html.includes('id="consultingQuantityFields"'), "手入力補正係数を廃止して標準数量欄を表示する");
 assert.ok(!html.includes('id="pdfManualSurveyQuantity" type="number" aria-label="資料の数量" value="1"'), "PDF取込数量を1で初期化しない");
 assert.ok(documentImport.includes('$("pdfManualSurveyQuantity").value = "";') && documentImport.includes('$("pdfManualConsultingDays").value = "";'), "PDF取込の数量・人工を空欄へ戻す");
-assert.ok(documentImport.includes('return values.length ? values[values.length - 1][1] : "";'), "PDFに数値がなければ1を補わない");
+assert.ok(documentImport.includes('return analyzer.splitSurveyQuantityUnit(text, null).quantityText;'), "PDFに数値がなければ1を補わない");
 assert.ok(consulting.includes("calculateStandardQuantity") && consulting.includes("presetInputValidation") && consulting.includes("updatePresetAddState"), "必要な条件と標準数量を追加前に自動検査する");
 assert.ok(consulting.includes("CONSULTING_RULE_PACK") && consulting.includes("国交省基準の適用条件") && consulting.includes("source-table-crosschecked"), "国交省ページ照合済みの設計・調査・地質条件を使用する");
 assert.ok(!html.includes('id="analyticsConsent"') && !html.includes('id="analyticsAcceptButton"') && !html.includes('id="analyticsDeclineButton"'), "アクセス解析の同意ポップアップを表示しない");
@@ -198,4 +198,6 @@ assert.ok(app.includes('conditionMemory("survey").values[valueKey] = line.condit
 console.log("OK: UI static wiring checks passed");
 assert.ok(html.includes('data/unit-catalog.js') && html.indexOf('data/unit-catalog.js') < html.indexOf('engine.js'), "共通単位台帳を全計算エンジンより先に読み込む");
 assert.ok(!html.includes('id="itemCountBadge"') && !app.includes("項目収録`"), "測量を含む4業務の項目件数バッジを表示しない");
-assert.ok(html.includes('app.js?v=20260831-1') && html.includes('consulting.js?v=20260829-2') && html.includes('consulting-engine.js?v=20260831-1') && html.includes('document-import-engine.js?v=20260829-2') && html.includes('document-import.js?v=20260829-3') && html.includes('styles.css?v=20260831-2') && html.includes('national-standard-masters.js?v=20260831-1') && html.includes('consulting-condition-rules.js?v=20260831-1'), "測量条件表・年度切替継承・4業務安全判定の資産をキャッシュ更新する");
+for (const asset of ["app.js", "styles.css", "consulting.js", "consulting-engine.js", "engine.js", "document-reader.js", "document-import-engine.js", "document-import.js", "national-standard-masters.js", "verified-work-item-expansions.js", "consulting-condition-rules.js", "work-catalog.js"]) {
+  assert.ok(html.includes(asset + "?v=20261217-1"), asset + " の配信バージョン");
+}

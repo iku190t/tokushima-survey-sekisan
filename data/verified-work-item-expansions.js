@@ -1,9 +1,12 @@
+(() => {
+const sourceLabel = "国土交通省 令和8年度 積算基準・標準歩掛等改定内容（UAVレーザ測量）";
+const sourceUrl = "https://www.mlit.go.jp/tec/content/001867427.pdf#page=13";
 window.SEKISAN_VERIFIED_WORK_ITEM_EXPANSIONS = [
   {
     fiscalYear: 2026,
     replaceCode: "11-3-2",
-    sourceLabel: "国土交通省 令和8年度 積算基準・標準歩掛等改定内容（UAVレーザ測量）",
-    sourceUrl: "https://www.mlit.go.jp/tec/content/001984600.pdf",
+    sourceLabel,
+    sourceUrl,
     items: [
       { code: "11-3-2-1", name: "UAVレーザ測量 現地踏査", laborDays: { surveyEngineer: 1.9, surveyAssistantEngineer: 1.7 } },
       { code: "11-3-2-2", name: "UAVレーザ測量 計測計画の作成", laborDays: { surveyChief: 0.5, surveyEngineer: 1.4, surveyAssistantEngineer: 0.6 } },
@@ -30,10 +33,11 @@ window.SEKISAN_VERIFIED_WORK_ITEM_EXPANSIONS = [
       conditionFormula: null,
       correctionRules: [],
       quantityFormula: null,
-      source: { standardPage: 104, ratioPage: null },
+      source: { url: sourceUrl, label: sourceLabel, standardPage: 13, ratioPage: null },
       reviewRequired: false,
       manualCostRequired: true,
       manualCostNote: "機械経費等と精度管理費係数は別途計上"
     }))
   }
 ];
+})();

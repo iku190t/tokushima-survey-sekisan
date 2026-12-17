@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const crypto = require("crypto");
 const path = require("path");
 const root = path.join(__dirname, "..");
 const surveyFiles = [2024, 2025, 2026].map((year) => ({ year, file: path.join(root, "data", `master-standard-r${year - 2018}.json`) }));
@@ -26,7 +27,54 @@ const routeCrossSectionRates = {
   "100": [-0.5, -0.4, -0.3, -0.3, -0.2, -0.2, -0.2, -0.2, -0.2, -0.1, -0.1, -0.1, -0.1, 0, 0, 0.1]
 };
 
+const surveySource = (physicalPage) => ({ url: "https://www.mlit.go.jp/common/001122923.pdf", physicalPage });
+
+function levelRegionRule(grade) {
+  // 3-3-1の空欄は0%ではなく適用外。道路外は3・4級のみ。
+  const terrains = ["平地", "丘陵地", "低山地", "高山地"];
+  const options = [];
+  function append(road, regions) {
+    for (const [region, rates] of Object.entries(regions)) {
+      rates.forEach((rate, index) => {
+        if (rate !== null) options.push({ label: [road, region, terrains[index]].join("／"), rate });
+      });
+    }
+  }
+  append("道路上", {
+    大市街地: [0], 市街地甲: [0], 市街地乙: [0, 0.1, 0.2],
+    都市近郊: [-0.1, 0, 0.1], 耕地: [-0.1, 0, 0.1],
+    原野: [0.3, 0.4, 0.5], 森林: [null, null, 0.6, 0.7]
+  });
+  if (grade >= 3) append("道路外", {
+    都市近郊: [0.2], 耕地: [0.1, 0.2],
+    原野: [null, 0.6, 0.7], 森林: [null, null, 0.8, 0.9]
+  });
+  return {
+    id: "levelRegion", label: "道路区分・地域・地形（3-3-1）", options,
+    note: "主に既設道路沿いの水準路線は道路上を選択します。道路外は3・4級のみです。",
+    source: surveySource(30)
+  };
+}
+
 function applySurveyCalculationRules(master) {
+  if (master.jurisdictionCode === "mlit") {
+    master.rounding.businessPriceUnit = 10000;
+    master.masterVersion = master.fiscalYear + ".national-reference.2";
+    const additions = [
+      ["国土交通省 参考資料 総則（端数処理・業務価格）", "001082359.pdf#page=2"],
+      ["国土交通省 測量業務標準歩掛（水準・路線・河川・深浅・用地）", "001122923.pdf"],
+      ["国土交通省 河川横断測量の山地測量幅", "001387356.pdf#page=1"]
+    ];
+    for (const [label, file] of additions) {
+      const url = "https://www.mlit.go.jp/common/" + file;
+      if (!master.sourceLinks.some((link) => link.url === url)) master.sourceLinks.push({ label, url });
+    }
+  }
+  for (let grade = 1; grade <= 4; grade++) {
+    const observation = master.workItems.find((item) => item.code === "3-1-" + grade);
+    if (!observation) continue;
+    observation.correctionRules = [...observation.correctionRules.filter((rule) => rule.id !== "levelRegion"), levelRegionRule(grade)];
+  }
   const crossSection = master.workItems.find((item) => item.code === "4-1-10");
   if (crossSection) {
     const matrix = {
@@ -39,8 +87,8 @@ function applySurveyCalculationRules(master) {
       ],
       defaultValues: { width: "45-75", interval: "20" },
       rates: Object.fromEntries(routeCrossSectionIntervals.flatMap(([interval]) => routeCrossSectionWidths.map(([width], index) => [`${width}|${interval}`, routeCrossSectionRates[interval][index]]))),
-      note: "標準は中心線から左右各30m（全幅60m）、測点間隔20m。幅と間隔の組合せを表3.4で補正します。",
-      source: { url: "https://www.mlit.go.jp/common/001068098.pdf", printedPage: "1-2-49", physicalPage: 68 }
+      note: "標準は中心線から左右各30m（全幅60m）、測点間隔20m。幅と間隔の組合せを表4.3で補正します。",
+      source: surveySource(47)
     };
     crossSection.correctionRules = [...(crossSection.correctionRules || []).filter((rule) => rule.id !== matrix.id), matrix];
   }
@@ -70,21 +118,63 @@ function applySurveyCalculationRules(master) {
     item.correctionRules = ruleIds.map((ruleId) => JSON.parse(JSON.stringify(routeRuleMap.get(ruleId))));
   }
 
-  for (const [code, baseWidth, widthLabel] of [
-    ["5-1-6", 400, "測量幅（水面幅を含めない）"],
-    ["5-1-8", 100, "測量幅（全幅）"],
-    ["5-1-9", 100, "測量幅（全幅）"]
-  ]) {
-    const item = master.workItems.find((entry) => entry.code === code);
-    if (!item) continue;
-    item.conditionFormula = {
-      label: widthLabel,
-      unit: "m",
-      default: baseWidth,
-      a: 1 / baseWidth,
-      b: 0,
-      note: `断面数÷10×測量幅÷${baseWidth}mで比例計算します。測点間隔・流心延長による補正は行いません。`
-    };
+  const riverLimits = {
+    "5-1-1": { note: "流心延長30km以下", source: surveySource(48) },
+    "5-1-2": { maximum: 30, unit: "km", note: "流心延長30km以下。10kmを超える場合は10km分の歩掛を適用", source: surveySource(48) },
+    "5-1-3": { maximum: 100, unit: "点", note: "距離標設置数100点以下", source: surveySource(51) },
+    "5-1-4": { maximum: 30, unit: "km", note: "測量延長30km以下", source: surveySource(51) },
+    "5-1-5": { maximum: 30, unit: "km", note: "定期縦断測点間隔50～200m、流心延長30km以下", source: surveySource(54) },
+    "5-1-10": { maximum: 10, unit: "km", note: "法線測量測点間隔20～50m、流心延長10km以下", source: surveySource(64) }
+  };
+  const riverWidths = {
+    "5-1-6": { base: 400, minimum: 2, maximum: 800, cap: 450, page: 56 },
+    "5-1-8": { base: 100, minimum: 0, maximum: 100, page: 60 },
+    "5-1-9": { base: 100, minimum: 0, maximum: 200, page: 62 }
+  };
+  for (const item of master.workItems) {
+    if (riverLimits[item.code]) item.applicability = riverLimits[item.code];
+    if (item.code === "5-1-2") item.quantityCap = 10;
+    const width = riverWidths[item.code];
+    if (width) {
+      const { base, minimum, maximum, cap, page } = width;
+      const slope = item.code === "5-1-9" ? "。直接水準が不可能で勾配10%以上の傾斜が連続する区間に限る" : "";
+      item.applicability = {
+        note: `平均測量幅${minimum}～${maximum}m、定期横断測点間隔50～200m、流心延長30km以下${slope}`,
+        source: surveySource(page)
+      };
+      item.conditionFormula = {
+        label: cap ? "平均測量幅（平地）" : "平均測量幅（山地）",
+        unit: "m", default: base, a: 1 / base, b: 0, minimum, maximum,
+        ...(cap ? { cap } : {}),
+        note: cap
+          ? "水面幅を除いた左右の合計幅（B1＋B2）を入力します。450mを超え800m以下の場合は450mと同じ歩掛です。"
+          : "水深1m未満は全幅B、1m以上は全幅から水面幅を引いたB−Wを入力します。",
+        source: cap ? surveySource(66) : { url: "https://www.mlit.go.jp/common/001387356.pdf", physicalPage: 1 }
+      };
+    }
+    const depth = /^6-([234])-1-[12]$/.exec(item.code);
+    if (depth) {
+      const maximum = depth[1] === "4" ? 1500 : 400;
+      const formula = item.conditionFormula;
+      formula.maximum = maximum;
+      formula.note = formula.note.split("。")[0] + `。${maximum}mを超える場合は別途計上します。`;
+      formula.source = surveySource({ 2: 69, 3: 72, 4: 75 }[depth[1]]);
+    }
+    // 7-2の土地実地調査等と7-4の現況実測平面図では1/1000の変化率が異なる。
+    if (item.code === "7-3-2") {
+      const scale = item.correctionRules.find((rule) => rule.id === "scale");
+      scale.label = "縮尺（7-4-3）";
+      scale.source = surveySource(94);
+      scale.options.find((option) => option.label === "縮尺1/1000").rate = -0.2;
+    }
+    // 航空レーザの適用下限は計測面積。時間・日数・箇所数の入力とは別に確認する。
+    const airborne = /^10-2-([12])-/.exec(item.code);
+    if (airborne) {
+      item.applicability = {
+        minimum: 100, unit: "km²", note: "計測面積100km²以上",
+        source: { url: "https://www.mlit.go.jp/tec/content/001589929.pdf", physicalPage: airborne[1] === "1" ? 10 : 11 }
+      };
+    }
   }
 }
 
@@ -131,6 +221,17 @@ for (const entry of compatibilitySurveyFiles) {
   fs.writeFileSync(entry.file, JSON.stringify(master, null, 2) + "\n", "utf8");
 }
 fs.writeFileSync(path.join(root, "data", "national-standard-masters.js"), `window.SEKISAN_NATIONAL_STANDARD_MASTERS=${JSON.stringify(masters)};\n`, "utf8");
+
+const catalogFile = path.join(root, "data", "master-catalog.json");
+let catalogText = fs.readFileSync(catalogFile, "utf8");
+for (const entry of JSON.parse(catalogText).masters) {
+  const file = path.join(root, entry.path);
+  if (!surveyFiles.some((survey) => survey.file === file)) continue;
+  catalogText = catalogText.replace(entry.version, masters.find((master) => master.id === entry.id).masterVersion);
+  catalogText = catalogText.replace(entry.sha256, crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+}
+fs.writeFileSync(catalogFile, catalogText, "utf8");
+if (process.argv.includes("--survey-only")) process.exit(0);
 
 const pack = JSON.parse(fs.readFileSync(rulePackFile, "utf8"));
 const consultingCounts = {};

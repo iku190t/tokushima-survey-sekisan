@@ -40,7 +40,7 @@ assert.ok(!html.includes("公式案件検索・資料台帳") && !html.includes(
 assert.ok(reader.includes("page.getTextContent"), "文字入りPDFを直接抽出する");
 assert.ok(reader.includes("textItemsToLayout") && reader.includes("segmentPdfRow") && reader.includes("contextText") && reader.includes("convertToViewportPoint") && reader.includes('toDataURL("image/jpeg"'), "PDFページ画像と表セル単位の文字ブロック座標をクリック表示用に保持する");
 assert.ok(reader.includes('method = "ocr"'), "文字を持たないページだけOCRへ切り替える");
-assert.ok(reader.includes('createWorker(["jpn", "eng"]'), "日本語と英語のOCRをブラウザー内で実行する");
+assert.ok(reader.includes('createWorker(["eng", "jpn"]'), "日本語と英語のOCRをブラウザー内で実行する");
 assert.ok(reader.includes("ocrLinesToLayout") && reader.includes("blocks: true"), "OCR行の座標もクリック表示用に保持する");
 assert.ok(reader.includes("MAX_FILE_BYTES") && reader.includes("MAX_PAGES"), "ファイル容量とページ数を制限する");
 assert.ok(!reader.includes("FormData") && !reader.includes('fetch(file'), "資料ファイルを外部へアップロードしない");
@@ -142,6 +142,9 @@ assert.ok(html.includes('<span class="sr-only">積算基準の作業区分</span
 assert.ok(ui.includes("conversion.hidden = true") && ui.includes("conversion.hidden = false"), "数量と単位が揃った場合だけ換算結果を表示する");
 for (const size of ["font-size: 13px", "font-size: 11px", "font-size: 12px"]) assert.ok(css.includes(size), `PDF右入力欄の文字を拡大する: ${size}`);
 assert.ok(ui.includes("const inputPending = !(quantity > 0)") && ui.includes("quantity: inputPending ? null : quantity") && ui.includes("splitSurveyQuantityUnit"), "数量・単位未入力でも項目を入力待ち候補にし、数字付き単位を分離する");
-assert.ok(app.includes("数量未入力（計算対象外）") && app.includes("!line.inputPending") && consulting.includes("数量・適用条件未入力") && consulting.includes("line.inputPending ||") && consulting.includes("completeImportedPreset"), "未入力行を4業務画面に明示し、PDF作業項目は通常の数量・条件入力へ接続する");
+assert.ok(app.includes("数量未入力（計算対象外）") && app.includes("!line.inputPending") && consulting.includes("数量・適用条件未入力") && consulting.includes("const pendingLines = current.lines.filter((line) => line.inputPending") && consulting.includes("completeImportedPreset"), "未入力行を4業務画面に明示し、PDF作業項目は通常の数量・条件入力へ接続する");
+assert.ok(ui.includes("surveyResult.addedIndexes") && ui.includes("detail.result?.addedIndexes") && app.includes("addedIndexes.push(") && consulting.includes("addedIndexes.push("), "反映に成功した行だけを反映待ちから外す");
+assert.ok(ui.includes("ezsekisan:projectchanged") && ui.includes("generation !== importGeneration") && ui.includes("currentAnalysis.masterId !== activeMaster().id"), "取込み中の案件変更と年度の混在を防止する");
+assert.ok(reader.includes("recognizeCanvas(worker, canvas)") && reader.includes('method: "ocr", preview'), "写真もOCR座標付きのドラッグ画面を使う");
 
 console.log("OK: document import review UI and safe apply wiring checks passed");

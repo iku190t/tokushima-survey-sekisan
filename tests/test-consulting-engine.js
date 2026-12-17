@@ -97,8 +97,24 @@ combined.options.adjustBusinessPrice = true;
 combined.lines = design.lines;
 result = engine.calculateEstimate(combined, master, prices[2026].roles, 1234567);
 assert.strictEqual(result.totals.rawBusinessPrice, 1466637, "測量と設計を税抜で合算");
-assert.strictEqual(result.totals.businessPrice, 1466000, "総合業務価格の千円止め");
-assert.strictEqual(result.totals.tax, 146600, "合算後に消費税を一度だけ計算");
+assert.strictEqual(result.totals.businessPrice, 1464567, "設計価格の1万円止め後、測量の既計算額は再調整しない");
+assert.strictEqual(result.totals.tax, 146456, "合算後に消費税を一度だけ計算");
+assert.strictEqual(result.totals.generalManagement, 230000 - result.totals.designBusinessCost);
+combined.lines = [...design.lines, ...surveyPlanning.lines, ...geology.lines];
+combined.costs = geology.costs;
+result = engine.calculateEstimate(combined, master, prices[2026].roles, 1234567);
+for (const key of ["designBusinessPrice", "surveyPlanningBusinessPrice", "geologyBusinessPrice"]) {
+  assert.strictEqual(result.totals[key] % 10000, 0, key + "の1万円止め");
+}
+assert.strictEqual(result.totals.geologyTarget + result.totals.geologyOverhead + result.totals.geologyExcluded, result.totals.geologyBusinessPrice);
+assert.strictEqual(result.totals.surveyPlanningDirect + result.totals.surveyPlanningOverhead, result.totals.surveyPlanningBusinessPrice);
+assert.strictEqual(result.totals.adjustment, result.totals.designAdjustment + result.totals.surveyPlanningAdjustment + result.totals.geologyAdjustment);
+const tiny = baseState();
+tiny.options.adjustBusinessPrice = true;
+tiny.costs.geologyExcluded = 999;
+result = engine.calculateEstimate(tiny, master, prices[2026].roles, 0);
+assert.strictEqual(result.totals.geologyBusinessPrice, 999);
+assert.strictEqual(result.totals.adjustmentSkipped, true, "調整原資不足で赤字となる場合は原額を残す");
 
 assert.strictEqual(engine.normalizeDays(1.23456), 1.235, "人工は小数第3位まで");
 assert.strictEqual(engine.normalizeCorrectionFactor(1.236), 1.24, "補正係数・変化率は小数第2位まで");
@@ -162,5 +178,38 @@ result = engine.calculateEstimate(detailed, master, prices[2026].roles, 0);
 assert.strictEqual(result.totals.geologyDirectNonLabor, 187500, "根拠付き市場単価を地質直接経費へ計上する");
 assert.strictEqual(result.totals.geologyExcluded, 80000, "運搬等の諸経費対象外積上げを区別する");
 assert.strictEqual(result.additionalCosts[0].amount, 187500, "積上費用は数量×単価で円未満切捨てする");
+for (const changed of [{ unit: "" }, { unit: "未知" }, { quantity: -1 }, { unit: "箇所", quantity: 0.5 }, { unitPrice: 1.2 }, { costBucket: "invalid" }, { source: "" }]) {
+  const invalid = baseState();
+  invalid.additionalCosts = [{ ...detailed.additionalCosts[0], ...changed }];
+  const checked = engine.calculateEstimate(invalid, master, prices[2026].roles);
+  assert.strictEqual(checked.totals.total, 0);
+  assert.ok(checked.excludedCosts[0].reason);
+}
 
+const geologySafety = baseState();
+geologySafety.options.geologySafety = { mode: "weighted", directExpenses: 50000, cityA: 100, cityB: 200, other: 300 };
+geologySafety.costs.geologyDirectNonLabor = 150000;
+geologySafety.lines = [{ ...market.lines[0], geologyPreparation: true }];
+result = engine.calculateEstimate(geologySafety, master, prices[2026].roles);
+assert.strictEqual(result.totals.geologyPreparation, 360000);
+assert.strictEqual(result.totals.geologySafetyRate, 7.1, "地域別距離で加重平均し小数第1位に丸める");
+assert.strictEqual(result.totals.geologySafetyBase, 100000, "直接経費と間接調査費の現場準備は対象に含めない");
+assert.strictEqual(result.totals.geologySafety, 7100);
+assert.strictEqual(result.totals.geologyIndirect, 367100);
+assert.strictEqual(result.totals.geologyTarget, 517100, "準備費と安全費は間接調査費として1回だけ計上");
+for (const [mode, amount] of [["cityA", 10000], ["cityB", 9500], ["other", 4500]]) {
+  assert.strictEqual(engine.geologySafetyCost({ mode, directExpenses: 0 }, 50000, 50000).amount, amount);
+}
+for (const settings of [{ mode: "cityA" }, { mode: "other", directExpenses: 50001 }, { mode: "weighted", directExpenses: 0 }]) {
+  const safety = engine.geologySafetyCost(settings, 50000, 50000);
+  assert.ok(safety.reason);
+  assert.strictEqual(safety.amount, 0);
+}
+const highPrice = baseState();
+highPrice.lines = [{ ...design.lines[0], days: 1000, includesComputerUse: true }];
+result = engine.calculateEstimate(highPrice, master, { designLead: 42900 });
+assert.strictEqual(result.totals.otherCost, 23100000, "大きい額で浮動小数の1円不足が生じない");
+assert.strictEqual(result.totals.computerUse, 858000, "対象設計作業の直接人件費の2%");
+highPrice.options.computerUseManual = true;
+assert.strictEqual(engine.calculateEstimate(highPrice, master, { designLead: 42900 }).totals.computerUse, 0);
 console.log("OK: consulting/design/geology calculation checks passed");

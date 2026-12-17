@@ -15,11 +15,12 @@
   const h = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
   const confidenceLabel = (value) => value === "high" ? "確信度：高" : value === "medium" ? "確信度：要確認" : "確信度：低";
   const methodLabel = (value) => value === "ocr" ? "OCR" : "PDF文字抽出";
-  const quantityFormat = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 3 });
+  const quantityFormat = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 6 });
   let currentAnalysis = null;
   let currentFileName = "";
   const clickLineTargets = new Map();
   const clickLines = new Map();
+  const clickButtons = new Map();
   const editablePdfTargets = new Map();
   const draggedPdfLines = new Set();
   const pdfLineRowIds = new Map();
@@ -35,6 +36,7 @@
   let currentEditingTarget = null;
   let pendingCandidateChoice = null;
   let running = false;
+  let importGeneration = 0;
   const PDF_LINE_DRAG_TYPE = "application/x-ezsekisan-pdf-line";
   let pointerPdfDrag = null;
   let suppressPdfClickLineId = "";
@@ -122,8 +124,8 @@
       const ruleKey = analyzer.compact(rule.label);
       return ruleKey === sourceKey || (sourceKey.length >= 4 && ruleKey.includes(sourceKey)) || (ruleKey.length >= 4 && sourceKey.includes(ruleKey));
     });
-    const exact = matches.find((rule) => analyzer.compact(rule.label) === sourceKey);
-    return exact || (matches.length === 1 ? matches[0] : null);
+    const exact = matches.filter((rule) => analyzer.compact(rule.label) === sourceKey);
+    return exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : null;
   }
 
   function surveyItemsForManualKeyword(items, kind = "survey") {
@@ -188,6 +190,8 @@
     $("pdfManualSurveyCode").innerHTML = surveyOptions(previous, true, category, kind, regulationGroupId);
     if (![...$("pdfManualSurveyCode").options].some((option) => option.value === previous)) $("pdfManualSurveyCode").value = "";
     updateManualSurveyRule();
+    updateManualAddButtonState();
+    updatePdfRowStatuses();
   }
 
   function populateManualSurveyCategories() {
@@ -255,13 +259,15 @@
   }
 
   function quantityFromLine(text) {
-    const values = [...String(text || "").replace(/,/g, "").matchAll(/(?:^|\s)(\d+(?:\.\d+)?)(?=\s|$|点|km|m|ha|業務|式|回|人日)/g)];
-    return values.length ? values[values.length - 1][1] : "";
+    return analyzer.splitSurveyQuantityUnit(text, null).quantityText;
   }
 
-  function decimalsFromStep(step) {
-    const text = Number(step).toFixed(8).replace(/0+$/, "");
-    return text.includes(".") ? text.split(".")[1].length : 0;
+  function checkedQuantity(converted, item) {
+    if (!converted?.compatible || !(converted.quantity > 0)) return null;
+    const rule = window.SekisanEngine.quantityRule(item, activeMaster());
+    if ((rule.integer && !Number.isSafeInteger(converted.quantity)) || converted.quantity < rule.min) return null;
+    const quantity = window.SekisanEngine.normalizeQuantity(converted.quantity, item, activeMaster());
+    return quantity > 0 && quantity === converted.quantity ? quantity : null;
   }
 
   function enforceDecimalInput(input, decimals, normalizer) {
@@ -296,6 +302,7 @@
     $("addPdfManualCandidateButton").textContent = "反映待ちへ追加";
     if ($("pdfClickWorkbench").hidden) $("pdfManualMapper").hidden = true;
     else showEmptyManualMapper();
+    updatePdfClickSelection();
   }
 
   function updateManualAddButtonState() {
@@ -346,7 +353,12 @@
       return converted;
     }
     const raw = quantityFormat.format(converted.rawQuantity);
-    const result = quantityFormat.format(window.SekisanEngine.normalizeQuantity(converted.quantity, item, activeMaster()));
+    const quantity = checkedQuantity(converted, item);
+    if (quantity === null) {
+      conversion.textContent = "数量が0以下、または換算後の桁数が規定外です。数量未入力として追加します。";
+      return converted;
+    }
+    const result = quantityFormat.format(quantity);
     conversion.textContent = converted.factor === 1
       ? `${raw}${converted.sourceUnitLabel} ＝ ${result}${item.unit}（積算へ反映）`
       : `${raw} × ${converted.sourceUnitLabel} ＝ ${result}${item.unit}（積算へ反映）`;
@@ -380,7 +392,7 @@
     } else {
       input.min = Math.max(0, rule.min / selectedOption.factor);
       input.step = Math.max(0.000001, rule.step / selectedOption.factor);
-      $("pdfManualSurveyRule").textContent = `資料の数量を${selectedOption.label}で入力します。換算後の${item.unit}は${rule.integer ? "整数" : `小数第${rule.decimals}位まで`}に補正します。`;
+      $("pdfManualSurveyRule").textContent = `資料の数量を${selectedOption.label}で入力します。換算後の${item.unit}は${rule.integer ? "整数" : `小数第${rule.decimals}位まで`}で入力してください。`;
     }
     updateManualSurveyConversion();
   }
@@ -505,18 +517,18 @@
       updateManualKind();
       clearManualInputValues();
     } else {
-      manualSourceLineIds.add(lineId);
+      if (!currentManualLineId) currentManualLineId = lineId;
     }
     $("pdfManualMapper").hidden = false;
     updateManualAddButtonState();
-    $("clearPdfManualLineSelectionButton").disabled = false;
+    if (!currentEditingTarget) $("clearPdfManualLineSelectionButton").disabled = false;
     if (options.scroll !== false) $("pdfManualMapper").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   function matchSurveyDrop(text) {
     const key = analyzer.compact(text);
     if (!key) return { category: "", item: null, matches: [] };
-    const items = surveyItemsForKind($("pdfManualKind").value);
+    const items = app.getSurveyItemsForScope("survey", activeMaster());
     const categories = [...new Set(items.map((item) => item.category).filter(Boolean))];
     const category = categories.find((value) => {
       const categoryKey = analyzer.compact(value);
@@ -524,9 +536,10 @@
     }) || "";
     const matches = items.filter((item) => {
       const nameKey = analyzer.compact(item.name);
-      return key === nameKey || (key.length >= 3 && nameKey.includes(key)) || (nameKey.length >= 5 && key.includes(nameKey));
+      return key === analyzer.compact(item.code) || key === nameKey || (key.length >= 3 && nameKey.includes(key)) || (nameKey.length >= 5 && key.includes(nameKey));
     });
-    const exact = matches.find((item) => analyzer.compact(item.name) === key);
+    const exacts = matches.filter((item) => analyzer.compact(item.name) === key || analyzer.compact(item.code) === key);
+    const exact = exacts.length === 1 ? exacts[0] : null;
     return { category: exact?.category || (matches.length && matches.every((item) => item.category === matches[0].category) ? matches[0].category : category), item: exact || (matches.length === 1 ? matches[0] : null), matches };
   }
 
@@ -537,8 +550,8 @@
       const taskKey = analyzer.compact(rule.label);
       return key === taskKey || (key.length >= 3 && taskKey.includes(key)) || (taskKey.length >= 4 && key.includes(taskKey));
     });
-    const exact = matches.find((rule) => analyzer.compact(rule.label) === key);
-    return exact ? { rule: exact, matches } : matches.length === 1 ? { rule: matches[0], matches } : { rule: null, matches };
+    const exact = matches.filter((rule) => analyzer.compact(rule.label) === key);
+    return exact.length === 1 ? { rule: exact[0], matches } : matches.length === 1 ? { rule: matches[0], matches } : { rule: null, matches };
   }
 
   function matchConsultingRoleDrop(text) {
@@ -595,6 +608,23 @@
     if ($("pdfCandidateChoiceDialog").open) $("pdfCandidateChoiceDialog").close();
   }
 
+  function selectDroppedSurveyItem(item) {
+    activeManualKeywords.survey = keywordForSurveyItem(item);
+    renderManualKeywords();
+    $("pdfManualSurveyRegulationGroup").innerHTML = surveyRegulationGroupOptions(app.getSurveyRegulationGroup(item)?.id || "", "survey");
+    populateManualSurveyCategories();
+    $("pdfManualSurveyCategory").value = item.category;
+    populateManualSurveyItems();
+    $("pdfManualSurveyCode").value = item.code;
+    updateManualSurveyRule();
+  }
+
+  function selectDroppedConsultingRule(kind, rule) {
+    activeManualKeywords[kind] = keywordForConsultingRule(kind, rule);
+    renderManualKeywords();
+    updateManualConsultingTasks(rule.id);
+  }
+
   function applyPdfCandidateChoice(candidateId) {
     const pending = pendingCandidateChoice;
     if (!pending) return;
@@ -602,23 +632,14 @@
     if (!selected) return;
     if (selected.type === "survey") {
       const item = selected.item;
-      activeManualKeywords.survey = keywordForSurveyItem(item);
-      renderManualKeywords();
-      $("pdfManualSurveyRegulationGroup").value = app.getSurveyRegulationGroup(item)?.id || "";
-      populateManualSurveyCategories();
-      $("pdfManualSurveyCategory").value = item.category;
-      populateManualSurveyItems();
-      $("pdfManualSurveyCode").value = item.code;
-      updateManualSurveyRule();
+      selectDroppedSurveyItem(item);
       app.notify("候補「" + item.name + "」を入力欄へ反映しました");
     } else {
       const rule = selected.rule;
-      activeManualKeywords[pending.kind] = keywordForConsultingRule(pending.kind, rule);
-      renderManualKeywords();
-      updateManualConsultingTasks(rule.id);
+      selectDroppedConsultingRule(pending.kind, rule);
       app.notify("候補「" + rule.label + "」を入力欄へ反映しました");
     }
-    draggedPdfLines.add(pending.lineId);
+    manualSourceLineIds.add(pending.lineId);
     rememberManualWorkflow();
     closePdfCandidateChoice();
     updateManualAddButtonState();
@@ -627,21 +648,44 @@
 
   function applyDraggedPdfLine(lineId, targetType) {
     const line = clickLines.get(lineId);
-    if (!line) return;
+    if (!line || currentAnalysis?.masterId !== activeMaster().id) return;
+    const isItem = targetType === "item" || targetType === "consulting-task";
+    if (isItem) {
+      const existing = activeTargetForLine(lineId);
+      if (existing && existing.item !== currentEditingTarget?.item) {
+        if (existing.item.applied) app.notify("この行はすでに積算へ追加済みです");
+        else openSelectedTargetEditor(existing);
+        return;
+      }
+      if (!currentEditingTarget && (manualItemLineId || manualConsultingTaskLineId) && currentManualLineId !== lineId) {
+        closeManualMapper();
+      }
+      if (currentEditingTarget) {
+        if (pdfLineRowIds.get(currentManualLineId) !== pdfLineRowIds.get(lineId)) {
+          manualQuantityLineId = manualUnitLineId = "";
+          $("pdfManualSurveyQuantity").value = "";
+          $("pdfManualSurveySourceUnit").value = "";
+        }
+        manualSourceLineIds.forEach((id) => {
+          if (pdfLineRowIds.get(id) !== pdfLineRowIds.get(lineId)) manualSourceLineIds.delete(id);
+        });
+      }
+    }
     const preserve = !$("pdfManualMapper").hidden;
     openManualMapper(lineId, { preserve, scroll: false });
     const consultingTarget = targetType.startsWith("consulting-");
     if (consultingTarget && !isConsultingBusinessKind($("pdfManualKind").value)) $("pdfManualKind").value = "design";
     if (!consultingTarget && !isSurveyBusinessKind($("pdfManualKind").value)) $("pdfManualKind").value = "survey";
     updateManualKind();
-    manualSourceLineIds.add(lineId);
     let dragApplied = false;
     if (targetType === "consulting-task") {
       currentManualLineId = lineId;
       manualConsultingTaskLineId = lineId;
+      $("pdfManualConsultingTaskTemplate").value = "";
+      syncManualConsultingRule();
       const matched = matchConsultingTaskDrop(line.text);
       if (matched.rule) {
-        updateManualConsultingTasks(matched.rule.id);
+        selectDroppedConsultingRule($("pdfManualKind").value, matched.rule);
         dragApplied = true;
         app.notify(`作業項目「${matched.rule.label}」を選びました`);
       } else if (matched.matches.length > 1) {
@@ -665,25 +709,38 @@
       dragApplied = $("pdfManualConsultingDays").value !== "";
       app.notify(`人工「${line.text}」を緑枠の人工欄へ入れました`);
     } else if (targetType === "quantity") {
-      manualQuantityLineId = lineId;
-      $("pdfManualSurveyQuantity").value = quantityFromLine(line.text);
+      if (manualQuantityLineId !== manualUnitLineId) manualSourceLineIds.delete(manualQuantityLineId);
+      const item = activeMaster().workItems.find((entry) => entry.code === $("pdfManualSurveyCode").value);
+      const parsed = analyzer.splitSurveyQuantityUnit(line.text, item);
+      $("pdfManualSurveyQuantity").value = parsed.quantityText;
       dragApplied = $("pdfManualSurveyQuantity").value !== "";
+      manualQuantityLineId = dragApplied ? lineId : "";
+      if (parsed.unitId && item && dragApplied) {
+        manualSourceLineIds.delete(manualUnitLineId);
+        manualUnitLineId = lineId;
+        updateManualSurveyRule(parsed.unitId);
+      }
       updateManualSurveyConversion();
-      app.notify(`数量「${line.text}」を緑枠の数量欄へ入れました`);
+      app.notify(dragApplied ? "数量を入力しました" : "数量を読み取れません。数量の数字だけを選択してください");
     } else if (targetType === "unit") {
-      manualUnitLineId = lineId;
+      if (manualUnitLineId !== manualQuantityLineId) manualSourceLineIds.delete(manualUnitLineId);
+      manualUnitLineId = "";
       const item = activeMaster().workItems.find((entry) => entry.code === $("pdfManualSurveyCode").value);
       if (item) {
         const parsed = analyzer.splitSurveyQuantityUnit(line.text, item);
         if (parsed.unitId) {
+          manualUnitLineId = lineId;
           updateManualSurveyRule(parsed.unitId);
           dragApplied = true;
-          if (parsed.quantityText && $("pdfManualSurveyQuantity").value === "") {
+          if (parsed.quantityText && (!$("pdfManualSurveyQuantity").value || manualQuantityLineId)) {
+            manualSourceLineIds.delete(manualQuantityLineId);
+            manualQuantityLineId = lineId;
             $("pdfManualSurveyQuantity").value = parsed.quantityText;
             updateManualSurveyConversion();
           }
           app.notify(`単位「${line.text}」を緑枠の単位欄へ入れました`);
         } else {
+          $("pdfManualSurveySourceUnit").value = "";
           updateManualSurveyRule("");
           app.notify("単位を判定できません。PDF横（狭い画面では下）の緑枠で単位を選んでください");
         }
@@ -693,6 +750,8 @@
     } else {
       currentManualLineId = lineId;
       manualItemLineId = lineId;
+      $("pdfManualSurveyCode").value = "";
+      $("pdfManualSurveySourceUnit").value = "";
       const matched = matchSurveyDrop(line.text);
       const group = app.getSurveyRegulationGroup(matched.item || matched.matches[0]);
       $("pdfManualSurveyRegulationGroup").value = group?.id || "";
@@ -700,8 +759,7 @@
       $("pdfManualSurveyCategory").value = matched.category || "";
       populateManualSurveyItems();
       if (matched.item) {
-        $("pdfManualSurveyCode").value = matched.item.code;
-        updateManualSurveyRule();
+        selectDroppedSurveyItem(matched.item);
         dragApplied = true;
         app.notify(`項目「${matched.item.name}」を選びました`);
       } else if (matched.matches.length > 1) {
@@ -710,7 +768,11 @@
         app.notify("一致する詳細項目を確定できません。PDF横（狭い画面では下）の緑枠で分類と詳細項目を選んでください");
       }
     }
-    if (dragApplied) draggedPdfLines.add(lineId);
+    if (dragApplied) {
+      manualSourceLineIds.add(lineId);
+      if (isItem) rememberManualWorkflow();
+    }
+    updateManualAddButtonState();
     updatePdfClickSelection();
   }
 
@@ -718,12 +780,14 @@
     if (!pointerPdfDrag) return;
     const drag = pointerPdfDrag;
     pointerPdfDrag = null;
+    document.querySelectorAll(".pdf-field-drop-target.drag-over").forEach((target) => target.classList.remove("drag-over"));
     const button = document.querySelector(`[data-pdf-line-id="${drag.lineId}"]`);
     if (button) button.dataset.dragging = "false";
     if (!drag.moved) return;
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-pdf-drop-target]");
     if (!target) return;
     suppressPdfClickLineId = drag.lineId;
+    setTimeout(() => { if (suppressPdfClickLineId === drag.lineId) suppressPdfClickLineId = ""; }, 0);
     event.preventDefault();
     applyDraggedPdfLine(drag.lineId, target.dataset.pdfDropTarget);
   }
@@ -750,21 +814,33 @@
     return currentAnalysis.candidates.map((item) => ({ type: "candidate", item }));
   }
 
-  function lineTargets(pageNumber, text) {
-    const key = analyzer.compact(text);
-    if (!key) return [];
-    return allClickTargets().filter((target) => {
-      if (Number(target.item.page) !== Number(pageNumber)) return false;
-      const sourceKey = analyzer.compact(target.item.sourceText || "");
-      const nameCharacters = key.replace(/[0-9.,/%㎡²㎢mha式回点業務]/gi, "");
-      return sourceKey === key || (nameCharacters.length >= 3 && Math.min(sourceKey.length, key.length) >= 5 && (sourceKey.includes(key) || key.includes(sourceKey)));
-    });
+  function lineTargets(pageNumber, line, rowCandidates) {
+    const key = analyzer.compact(line.contextText || line.text);
+    if (!key || line.segmentIndex > 0) return [];
+    const matches = (rowCandidates.get(pageNumber + "/" + line.rowIndex) || []).filter(({ item }) =>
+      analyzer.compact(item.sourceText) === key && item.confidence !== "low");
+    return matches.length === 1 ? matches : [];
+  }
+
+  function activeTargetForLine(lineId) {
+    const rowId = pdfLineRowIds.get(lineId);
+    if (!rowId) return null;
+    for (const [id, targets] of clickLineTargets) {
+      if (pdfLineRowIds.get(id) !== rowId) continue;
+      const active = targets.find(({ item }) => (item.selected || item.applied)
+        && (!item.primaryLineId || pdfLineRowIds.get(item.primaryLineId) === rowId));
+      if (active) return active;
+    }
+    return null;
   }
 
   function clickTargetLabel(target) {
     const item = target.item;
     if (item.kind === "survey") {
-      if (item.inputPending) return `${item.label}：数量未入力（計算対象外）`;
+      if (item.inputPending) {
+        const reason = !(item.sourceQuantity > 0) ? "数量未入力" : !item.sourceUnitId ? "単位未入力" : "数量・単位を要確認";
+        return item.label + "：" + reason + "（計算対象外）";
+      }
       const source = item.sourceQuantity != null && item.sourceUnitLabel ? `（資料：${item.sourceQuantity} × ${item.sourceUnitLabel}）` : "";
       return `${item.label}：${Number(item.quantity).toLocaleString("ja-JP", { maximumFractionDigits: 6 })}${item.unit}${source}`;
     }
@@ -800,12 +876,9 @@
       return;
     }
     const lineIds = sourceLineIdsForTarget(target);
-    const primaryLineId = lineIds[0];
-    if (!primaryLineId || !clickLines.has(primaryLineId)) {
-      app.notify("元のPDF行を確認できないため、積算へ追加後に該当する業務画面で変更してください");
-      return;
-    }
-    openManualMapper(primaryLineId, { scroll: false });
+    const primaryLineId = target.item.primaryLineId || lineIds[0];
+    if (primaryLineId && clickLines.has(primaryLineId)) openManualMapper(primaryLineId, { scroll: false });
+    else closeManualMapper();
     currentEditingTarget = target;
     $("clearPdfManualLineSelectionButton").disabled = true;
     manualSourceLineIds.clear();
@@ -814,24 +887,25 @@
     $("pdfManualHeadingText").textContent = "追加した項目を変更";
     $("addPdfManualCandidateButton").textContent = "変更を保存";
     if (target.item.kind === "survey") {
+      manualQuantityLineId = target.item.quantityLineId || "";
+      manualUnitLineId = target.item.unitLineId || "";
       const selectedItem = activeMaster().workItems.find((entry) => entry.code === target.item.code);
       $("pdfManualKind").value = businessKindForSurveyItem(selectedItem);
       updateManualKind();
-      $("pdfManualSurveyRegulationGroup").value = app.getSurveyRegulationGroup(selectedItem)?.id || "";
-      populateManualSurveyCategories();
-      $("pdfManualSurveyCategory").value = selectedItem?.category || "";
-      populateManualSurveyItems();
-      $("pdfManualSurveyCode").value = target.item.code;
-      $("pdfManualSurveyQuantity").value = target.item.sourceQuantity ?? target.item.quantity;
-      updateManualSurveyRule(target.item.sourceUnitId || "base");
+      if (selectedItem) selectDroppedSurveyItem(selectedItem);
+      $("pdfManualSurveyQuantity").value = target.item.sourceQuantity ?? target.item.quantity ?? "";
+      updateManualSurveyRule(target.item.sourceUnitId || "");
     } else {
       $("pdfManualKind").value = businessKindForService(target.item.serviceType);
-      updateManualConsultingServices(target.item.referenceRuleId || target.item.taskName);
+      const rule = automaticRuleForCandidate(target.item);
+      if (rule) selectDroppedConsultingRule($("pdfManualKind").value, rule);
+      else updateManualConsultingServices();
       updateManualConsultingRoles();
       $("pdfManualConsultingRole").value = target.item.role;
       $("pdfManualConsultingDays").value = target.item.days;
     }
     updateManualKind();
+    updatePdfClickSelection();
     $("pdfManualMapper").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
@@ -843,10 +917,12 @@
       const height = Math.max(0.004, Number(line.height) || 0.01);
       const center = top + height / 2;
       const context = analyzer.compact(line.contextText || "");
-      let row = rows.find((candidate) => context && candidate.context === context && Math.abs(candidate.center - center) <= Math.max(0.012, candidate.height));
-      if (!row) row = rows.find((candidate) => Math.abs(candidate.center - center) <= Math.max(0.006, (candidate.height + height) * 0.42));
+      let row = Number.isInteger(line.rowIndex)
+        ? rows.find((candidate) => candidate.sourceIndex === line.rowIndex)
+        : rows.find((candidate) => Math.abs(candidate.center - center) <= Math.max(0.006, (candidate.height + height) * 0.42));
       if (!row) {
         row = { id: `p${pageNumber}-r${rows.length}`, context, center, height, left: Number(line.left) || 0, top, right: (Number(line.left) || 0) + (Number(line.width) || 0.01), bottom: top + height };
+        row.sourceIndex = line.rowIndex;
         rows.push(row);
       } else {
         row.left = Math.min(row.left, Number(line.left) || 0);
@@ -870,7 +946,10 @@
       if (!current || (status === "complete" && current.status !== "complete")) rowStatuses.set(rowId, { status, label });
     };
     clickLineTargets.forEach((targets, lineId) => {
-      targets.filter((target) => (target.item.selected || target.item.applied) && ["survey", "consulting"].includes(target.item.kind)).forEach((target) => {
+      targets.filter((target) => (target.item.selected || target.item.applied)
+        && target.item !== currentEditingTarget?.item
+        && (!target.item.primaryLineId || target.item.primaryLineId === lineId)
+        && ["survey", "consulting"].includes(target.item.kind)).forEach((target) => {
         if (!target.item.inputPending) setStatus(lineId, "complete", "入力完了");
         else if (target.item.kind === "survey") {
           const missingQuantity = !(Number(target.item.sourceQuantity ?? target.item.quantity) > 0);
@@ -886,8 +965,9 @@
       if (isSurveyBusinessKind(kind) && $("pdfManualSurveyCode").value) {
         const hasQuantity = $("pdfManualSurveyQuantity").value !== "";
         const hasUnit = Boolean($("pdfManualSurveySourceUnit").value);
-        const complete = hasQuantity && hasUnit;
-        setStatus(itemLineId, complete ? "complete" : "missing", complete ? "入力完了" : !hasQuantity ? "項目追加済み｜数量未入力" : "項目追加済み｜単位未入力");
+        const item = activeMaster().workItems.find((entry) => entry.code === $("pdfManualSurveyCode").value);
+        const complete = hasQuantity && hasUnit && item && checkedQuantity(analyzer.convertSurveyQuantity($("pdfManualSurveyQuantity").value, $("pdfManualSurveySourceUnit").value, item), item) !== null;
+        setStatus(itemLineId, complete ? "complete" : "missing", complete ? "入力完了" : !hasQuantity ? "項目追加済み｜数量未入力" : !hasUnit ? "項目追加済み｜単位未入力" : "項目追加済み｜入力要確認");
       } else if (isConsultingBusinessKind(kind) && selectedManualConsultingRule()) {
         setStatus(itemLineId, "missing", "項目追加済み｜数量・条件未入力");
       }
@@ -918,14 +998,19 @@
         return `<div class="pdf-click-selected-item"><span class="pdf-business-badge">${h(clickTargetBusinessLabel(target))}</span>${body}<button class="pdf-pending-remove" data-pdf-remove-target="${h(key)}" type="button" title="反映待ちから外す" aria-label="${h(clickTargetLabel(target))}を反映待ちから外す">×</button></div>`;
       }).join("")
       : '<div class="empty-state"><p>まだ選択されていません。</p></div>';
-    $("applyPdfSelectionNowButton").disabled = selected.length === 0;
+    const changedYear = Boolean(currentAnalysis && currentAnalysis.masterId !== activeMaster().id);
+    $("applyPdfSelectionNowButton").disabled = selected.length === 0 || Boolean(currentEditingTarget) || changedYear;
+    if (currentEditingTarget) $("pdfClickSelectionHint").textContent = "編集中の変更を保存するか、右上の×で編集を終了してください。";
+    if (changedYear) $("pdfClickSelectionHint").textContent = "年度が異なるため反映待ちを保留しています。元の年度に戻すか、資料を再読込みしてください。";
     $("applyPdfSelectionNowButton").textContent = selected.length ? `反映待ち${selected.length}件を積算へ追加` : "反映待ちを積算へ追加";
     clickLineTargets.forEach((lineTargetList, lineId) => {
-      const button = document.querySelector(`[data-pdf-line-id="${lineId}"]`);
+      const button = clickButtons.get(lineId);
       if (!button) return;
       button.dataset.selected = lineTargetList.some((target) => target.item.selected && !target.item.applied) ? "true" : "false";
-      button.dataset.applied = lineTargetList.length > 0 && lineTargetList.every((target) => target.item.applied) ? "true" : "false";
+      button.dataset.applied = lineTargetList.some((target) => target.item.applied) ? "true" : "false";
       button.dataset.mapped = lineTargetList.length ? "true" : "false";
+      if (manualSourceLineIds.has(lineId) || lineTargetList.some(({ item }) => item.manual && (item.applied || item.selected))) draggedPdfLines.add(lineId);
+      else draggedPdfLines.delete(lineId);
       button.dataset.dragged = draggedPdfLines.has(lineId) ? "true" : "false";
     });
     updatePdfRowStatuses();
@@ -933,6 +1018,8 @@
 
   function renderPdfClickWorkbench(extracted, analysis) {
     currentFileName = extracted.fileName;
+    analysis.masterId = activeMaster().id;
+    analysis.masterLabel = activeMaster().label;
     analysis.candidates = analysis.candidates.filter((candidate) => {
       if (candidate.kind !== "consulting") return true;
       const rule = automaticRuleForCandidate(candidate);
@@ -946,8 +1033,22 @@
       return true;
     });
     currentAnalysis = analysis;
+    const rowCandidates = new Map();
+    for (const target of allClickTargets()) {
+      const candidate = target.item;
+      if (candidate.kind === "survey") {
+        const item = activeMaster().workItems.find((entry) => entry.code === candidate.code);
+        const converted = item && analyzer.convertSurveyQuantity(candidate.sourceQuantity, candidate.sourceUnitId, item);
+        candidate.quantity = checkedQuantity(converted, item);
+        candidate.inputPending = candidate.quantity === null;
+      }
+      const key = candidate.page + "/" + candidate.lineIndex;
+      if (!rowCandidates.has(key)) rowCandidates.set(key, []);
+      rowCandidates.get(key).push(target);
+    }
     clickLineTargets.clear();
     clickLines.clear();
+    clickButtons.clear();
     draggedPdfLines.clear();
     pdfLineRowIds.clear();
     closeManualMapper();
@@ -958,7 +1059,7 @@
       let mappedLines = 0;
       const previewRows = pdfPreviewRows(preview.lines || [], page.pageNumber);
       const buttons = (preview.lines || []).map((line, index) => {
-        const targets = lineTargets(page.pageNumber, line.text);
+        const targets = lineTargets(page.pageNumber, line, rowCandidates);
         const lineId = `p${page.pageNumber}-l${index}`;
         clickLineTargets.set(lineId, targets);
         clickLines.set(lineId, { ...line, page: page.pageNumber, method: page.method });
@@ -970,8 +1071,9 @@
       }).join("");
       const rowHighlights = previewRows.rows.map((row) => `<div class="pdf-row-status-highlight" data-pdf-row-id="${h(row.id)}" data-status="none" style="left:${(row.left * 100).toFixed(3)}%;top:${(row.top * 100).toFixed(3)}%;width:${((row.right - row.left) * 100).toFixed(3)}%;height:${((row.bottom - row.top) * 100).toFixed(3)}%"><span></span></div>`).join("");
       const allLines = (preview.lines || []).length;
-      return `<article class="pdf-click-page"><header><span>${h(page.pageNumber)}ページ／${h(methodLabel(page.method))}</span><span>選択可能 ${allLines}文字ブロック／自動判定 ${mappedLines}</span></header><div class="pdf-click-stage"><img src="${h(preview.imageDataUrl)}" alt="${h(page.pageNumber)}ページ"><div class="pdf-click-overlay">${rowHighlights}${buttons}</div></div></article>`;
+      return `<article class="pdf-click-page"><header><span>${h(page.pageNumber)}ページ／${h(methodLabel(page.method))}${page.ocrWarning ? "／" + h(page.ocrWarning) : ""}</span><span>選択可能 ${allLines}文字ブロック／自動判定 ${mappedLines}</span></header><div class="pdf-click-stage"><img src="${h(preview.imageDataUrl)}" alt="${h(page.pageNumber)}ページ"><div class="pdf-click-overlay">${rowHighlights}${buttons}</div></div></article>`;
     }).join("");
+    $("pdfClickPages").querySelectorAll(".pdf-line-hotspot").forEach((button) => clickButtons.set(button.dataset.pdfLineId, button));
     analysis.candidates.forEach((candidate) => { candidate.selected = false; candidate.applied = false; });
     $("pdfClickWorkbench").hidden = false;
     showEmptyManualMapper();
@@ -981,12 +1083,18 @@
 
   function addManualCandidate() {
     const primaryLineId = manualItemLineId || manualConsultingTaskLineId || currentManualLineId || manualQuantityLineId || manualConsultingDaysLineId || manualConsultingRoleLineId;
-    if (!currentAnalysis) return;
+    if (!currentAnalysis || currentAnalysis.masterId !== activeMaster().id) return;
     const selectedItem = activeMaster().workItems.find((entry) => entry.code === $("pdfManualSurveyCode").value);
     const selectedRule = selectedManualConsultingRule();
     const line = clickLines.get(primaryLineId) || { page: 1, method: "text", text: selectedItem?.name || selectedRule?.label || "" };
     const source = { page: line.page, method: line.method, confidence: "medium", sourceText: line.text, selected: true, applied: false, manual: true };
     const editingTarget = currentEditingTarget;
+    const duplicate = activeTargetForLine(primaryLineId);
+    if (duplicate && duplicate.item !== editingTarget?.item) {
+      if (!duplicate.item.applied) openSelectedTargetEditor(duplicate);
+      app.notify(duplicate.item.applied ? "この行はすでに積算へ追加済みです" : "同じ行が反映待ちにあります。既存の項目を変更できます");
+      return;
+    }
     let target;
     if (isSurveyBusinessKind($("pdfManualKind").value)) {
       const item = activeMaster().workItems.find((entry) => entry.code === $("pdfManualSurveyCode").value);
@@ -994,7 +1102,7 @@
       const hasQuantity = $("pdfManualSurveyQuantity").value !== "";
       const hasUnit = Boolean($("pdfManualSurveySourceUnit").value);
       const converted = hasQuantity && hasUnit ? analyzer.convertSurveyQuantity($("pdfManualSurveyQuantity").value, $("pdfManualSurveySourceUnit").value, item) : null;
-      const quantity = converted?.compatible ? window.SekisanEngine.normalizeQuantity(converted.quantity, item, activeMaster()) : null;
+      const quantity = checkedQuantity(converted, item);
       const inputPending = !(quantity > 0);
       const surveyValues = {
         kind: "survey", code: item.code, label: item.name, unit: item.unit,
@@ -1030,21 +1138,23 @@
       app.notify("反映先を4業務から選択してください");
       return;
     }
+    target.item.primaryLineId = primaryLineId;
+    target.item.quantityLineId = manualQuantityLineId;
+    target.item.unitLineId = manualUnitLineId;
     if (editingTarget) {
-      const changedLabel = clickTargetLabel(target);
-      closeManualMapper();
-      updatePdfClickSelection();
-      app.notify(`「${changedLabel}」へ変更しました`);
-      return;
+      Object.assign(target.item, source);
+      clickLineTargets.forEach((targets, id) => {
+        if (!manualSourceLineIds.has(id)) clickLineTargets.set(id, targets.filter((entry) => entry.item !== target.item));
+      });
     }
-    const sourceLineIds = (manualSourceLineIds.size ? [...manualSourceLineIds] : [primaryLineId]).filter(Boolean);
+    const sourceLineIds = [...new Set([primaryLineId, ...manualSourceLineIds])].filter(Boolean);
     sourceLineIds.forEach((lineId) => {
       const targets = clickLineTargets.get(lineId) || [];
-      if (!targets.includes(target)) targets.push(target);
+      if (!targets.some((entry) => entry.item === target.item)) targets.push(target);
       clickLineTargets.set(lineId, targets);
     });
     closeManualMapper();
-    updatePdfClickSelection();
+    if (editingTarget) app.notify("「" + clickTargetLabel(target) + "」へ変更しました");
   }
 
   function selectedClickPayload() {
@@ -1063,17 +1173,38 @@
   }
 
   function applyPdfClickSelection() {
+    if (currentEditingTarget || !currentAnalysis || currentAnalysis.masterId !== activeMaster().id) return;
     const payload = selectedClickPayload();
     if (!payload.selected.length) return;
+    const costTargets = payload.selected.filter(({ item }) => item.kind === "consultingCost");
+    if (costTargets.length !== Object.keys(payload.costs).length || costTargets.some(({ item }) => Number(app.getEstimate().consulting?.costs?.[item.costKey]) > 0)) {
+      app.notify("同じ費目が複数選択済みか積算済みです。重複する費目を反映待ちから外してください");
+      return;
+    }
     const surveyResult = app.importSurveyLines(payload.survey, { fileName: currentFileName });
-    const detail = { fileName: currentFileName, lines: payload.consulting, costs: payload.costs, includeSurvey: payload.survey.length > 0 && payload.consulting.length > 0, result: { added: 0, rejected: 0 } };
+    const detail = { fileName: currentFileName, lines: payload.consulting, costs: payload.costs, includeSurvey: surveyResult.added > 0 && payload.consulting.length > 0, result: { added: 0, rejected: 0 } };
     document.dispatchEvent(new CustomEvent("ezsekisan:consultingimport", { detail }));
-    payload.selected.forEach((target) => { target.item.selected = false; target.item.applied = true; });
-    const totalAdded = surveyResult.added + (detail.result?.added || 0) + Object.keys(payload.costs).length;
+    const addedSurvey = new Set(surveyResult.addedIndexes || []);
+    const addedConsulting = new Set(detail.result?.addedIndexes || []);
+    let surveyIndex = 0;
+    let consultingIndex = 0;
+    let totalAdded = 0;
+    payload.selected.forEach((target) => {
+      const item = target.item;
+      const ok = item.kind === "survey" ? addedSurvey.has(surveyIndex++)
+        : item.kind === "consulting" ? addedConsulting.has(consultingIndex++)
+        : Number(app.getEstimate().consulting?.costs?.[item.costKey]) === payload.costs[item.costKey];
+      if (!ok) return;
+      totalAdded += 1;
+      target.item.selected = false;
+      target.item.applied = true;
+    });
+    const rejected = payload.selected.length - totalAdded;
+    const message = rejected ? rejected + "件は反映待ちに残しました。年度・項目・数量を確認してください" : "追加した行は該当する4業務タブで変更できます。";
     $("lastImportSummary").hidden = false;
-    $("lastImportSummary").innerHTML = `<strong>PDFから${totalAdded}件を追加しました</strong><br>追加した行は該当する4業務タブで変更できます。`;
+    $("lastImportSummary").innerHTML = `<strong>PDFから${totalAdded}件を追加しました</strong><br>${h(message)}`;
     updatePdfClickSelection();
-    app.notify(`${totalAdded}件を積算へ反映しました。続けてPDFの行を選べます`);
+    app.notify(totalAdded + "件を積算へ反映しました。" + message);
   }
 
   function updateSelectionState() {
@@ -1120,33 +1251,93 @@
     updateSelectionState();
   }
 
-  async function analyzeFile(file) {
-    if (running) return;
-    running = true;
-    $("documentDropZone").disabled = true;
+  function resetDocumentImport() {
+    importGeneration += 1;
+    running = false;
+    $("documentFileInput").value = "";
+    $("pdfClickWorkbench").inert = false;
+    clearDocumentWorkbench();
+  }
+
+  function clearDocumentWorkbench() {
+    currentAnalysis = null;
+    currentFileName = "";
+    pointerPdfDrag = null;
+    suppressPdfClickLineId = "";
+    closePdfCandidateChoice();
+    if ($("documentImportDialog").open) $("documentImportDialog").close();
+    for (const id of ["pdfClickFileName", "importReviewFileName", "documentImportSourcePages", "documentImportCandidateList", "lastImportSummary"]) $(id).textContent = "";
+    $("documentDropZone").disabled = false;
+    $("documentImportProgress").hidden = true;
+    $("lastImportSummary").hidden = true;
     $("pdfClickWorkbench").hidden = true;
     $("pdfClickPages").innerHTML = "";
     clickLineTargets.clear();
     clickLines.clear();
+    clickButtons.clear();
     draggedPdfLines.clear();
     pdfLineRowIds.clear();
     closeManualMapper();
+    clearManualInputValues();
+    restoreManualWorkflow();
+  }
+
+  function syncImportYear() {
+    if (!currentAnalysis) return restoreManualWorkflow();
+    const changedYear = currentAnalysis.masterId !== activeMaster().id;
+    if ($("documentImportDialog").open) $("documentImportDialog").close();
+    closePdfCandidateChoice();
+    closeManualMapper();
+    $("pdfClickPages").inert = changedYear;
+    $("pdfManualMapper").hidden = changedYear;
+    $("pdfClickSelectedList").inert = changedYear;
+    $("documentImportProgress").hidden = false;
+    $("documentImportStatus").textContent = changedYear
+      ? "「" + currentAnalysis.masterLabel + "」の資料を保留中です。元の年度に戻すと再開できます。現在の年度で使う場合は資料を再読込みしてください。"
+      : "元の年度に戻りました。反映待ちの作業を再開できます。";
+    updatePdfClickSelection();
+  }
+
+  async function analyzeFile(file) {
+    if (running) return;
+    if (currentAnalysis?.candidates.some((item) => item.selected && !item.applied)
+      && !confirm("資料を入れ替えると反映待ちの項目が消えます。入れ替えますか？")) {
+      $("documentFileInput").value = "";
+      return;
+    }
+    const generation = ++importGeneration;
+    const master = activeMaster();
+    running = true;
+    $("documentDropZone").disabled = true;
+    $("pdfClickWorkbench").inert = true;
     try {
       updateProgress({ message: "資料を読み込んでいます…", progress: 0 });
-      const extracted = await reader.read(file, updateProgress);
-      const analysis = analyzer.analyze(extracted.pages, activeMaster(), consultingMaster, window.SEKISAN_JURISDICTIONS || []);
+      const extracted = await reader.read(file, (status) => {
+        if (generation === importGeneration) updateProgress(status);
+      });
+      if (generation !== importGeneration) return;
+      if (master.id !== activeMaster().id) throw new Error("読取り中に年度が変わりました。使用する年度で資料を再読込みしてください。");
+      const analysis = analyzer.analyze(extracted.pages, master, consultingMaster, window.SEKISAN_JURISDICTIONS || []);
+      // Keep the previous file and its pending rows until the replacement is readable.
+      clearDocumentWorkbench();
+      $("pdfClickPages").inert = false;
+      $("pdfClickSelectedList").inert = false;
       if (analysis.metadata.autoProjectName && app.applyImportedProjectNameIfEmpty?.(analysis.metadata.autoProjectName)) {
         app.notify(`業務名に「${analysis.metadata.autoProjectName}」を入力しました`);
       }
       if (extracted.pages.some((page) => page.preview?.imageDataUrl)) renderPdfClickWorkbench(extracted, analysis);
       else renderReview(extracted.fileName, analysis);
     } catch (error) {
+      if (generation !== importGeneration) return;
       updateProgress({ message: `読取り失敗：${error.message}`, progress: 0 });
       app.notify(error.message || "資料を読み取れませんでした");
     } finally {
-      running = false;
-      $("documentDropZone").disabled = false;
-      $("documentFileInput").value = "";
+      if (generation === importGeneration) {
+        running = false;
+        $("pdfClickWorkbench").inert = false;
+        $("documentDropZone").disabled = false;
+        $("documentFileInput").value = "";
+      }
     }
   }
 
@@ -1197,6 +1388,7 @@
       const line = clickLines.get(button.dataset.pdfLineId);
       if (!line || !event.dataTransfer) { event.preventDefault(); return; }
       event.dataTransfer.effectAllowed = "copy";
+      pointerPdfDrag = null;
       event.dataTransfer.setData(PDF_LINE_DRAG_TYPE, button.dataset.pdfLineId);
       event.dataTransfer.setData("text/plain", line.text);
       button.dataset.dragging = "true";
@@ -1222,7 +1414,11 @@
       document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-pdf-drop-target]")?.classList.add("drag-over");
     });
     document.addEventListener("pointerup", finishPointerPdfDrag);
-    document.addEventListener("pointercancel", () => { pointerPdfDrag = null; });
+    document.addEventListener("pointercancel", () => {
+      pointerPdfDrag = null;
+      document.querySelectorAll(".pdf-field-drop-target.drag-over").forEach((target) => target.classList.remove("drag-over"));
+      document.querySelectorAll('.pdf-line-hotspot[data-dragging="true"]').forEach((button) => { button.dataset.dragging = "false"; });
+    });
     document.querySelectorAll("[data-pdf-drop-target]").forEach((target) => {
       ["dragenter", "dragover"].forEach((name) => target.addEventListener(name, (event) => {
         if (!event.dataTransfer?.types?.includes(PDF_LINE_DRAG_TYPE)) return;
@@ -1244,11 +1440,25 @@
       const button = event.target.closest(".pdf-line-hotspot");
       if (!button) return;
       if (suppressPdfClickLineId === button.dataset.pdfLineId) { suppressPdfClickLineId = ""; return; }
-      const targets = clickLineTargets.get(button.dataset.pdfLineId) || [];
-      const available = targets.filter((target) => !target.item.applied);
+      const lineId = button.dataset.pdfLineId;
+      const existing = activeTargetForLine(lineId);
+      if (existing?.item.applied) { app.notify("この行はすでに積算へ追加済みです"); return; }
+      const targets = clickLineTargets.get(lineId) || [];
+      const kind = $("pdfManualKind").value;
+      const available = targets.filter(({ item }) => !item.applied && !item.manual && (
+        item.kind === "survey" ? kind === "survey" : item.kind === "consulting"
+          ? businessKindForService(item.serviceType) === kind
+          : item.costKey.startsWith("geology") ? kind === "geology" : kind === "design" || kind === "planning"
+      ));
+      if (existing) {
+        if (targets.some((target) => target.item === existing.item)) existing.item.selected = false;
+        else openSelectedTargetEditor(existing);
+        updatePdfClickSelection();
+        return;
+      }
       if (!available.length) {
-        if (targets.length) app.notify("この行はすでに積算へ追加済みです");
-        else openManualMapper(button.dataset.pdfLineId);
+        openManualMapper(lineId);
+        updatePdfClickSelection();
         return;
       }
       const select = !available.some((target) => target.item.selected);
@@ -1257,9 +1467,13 @@
       updatePdfClickSelection();
     });
     $("pdfManualKind").addEventListener("change", () => {
+      manualSourceLineIds.clear();
+      currentManualLineId = manualItemLineId = manualQuantityLineId = manualUnitLineId = manualConsultingTaskLineId = "";
+      $("clearPdfManualLineSelectionButton").disabled = true;
       updateManualKind();
       clearManualInputValues();
       rememberManualWorkflow();
+      updatePdfClickSelection();
     });
     $("pdfManualKeywordList").addEventListener("click", (event) => {
       const button = event.target.closest("[data-pdf-manual-keyword]");
@@ -1281,17 +1495,24 @@
     $("pdfManualSurveyRegulationGroup").addEventListener("change", () => { populateManualSurveyCategories(); rememberManualWorkflow(); });
     $("pdfManualSurveyCategory").addEventListener("change", () => { populateManualSurveyItems(); rememberManualWorkflow(); });
     $("pdfManualSurveyCode").addEventListener("change", () => {
+      if (manualUnitLineId !== manualQuantityLineId) manualSourceLineIds.delete(manualUnitLineId);
+      manualUnitLineId = "";
       $("pdfManualSurveySourceUnit").value = "";
       updateManualSurveyRule();
       updateManualAddButtonState();
-      updatePdfRowStatuses();
+      updatePdfClickSelection();
     });
-    $("pdfManualSurveySourceUnit").addEventListener("change", () => { updateManualSurveyRule($("pdfManualSurveySourceUnit").value); updatePdfRowStatuses(); });
-    $("pdfManualSurveyQuantity").addEventListener("input", (event) => {
-      const decimals = decimalsFromStep(event.target.step || 1);
-      enforceDecimalInput(event.target, decimals, (value) => analyzer.roundHalfUp ? analyzer.roundHalfUp(Number(value), decimals) : Math.round(Number(value) * 10 ** decimals) / 10 ** decimals);
+    $("pdfManualSurveySourceUnit").addEventListener("change", () => {
+      if (manualUnitLineId !== manualQuantityLineId) manualSourceLineIds.delete(manualUnitLineId);
+      manualUnitLineId = "";
+      updateManualSurveyRule($("pdfManualSurveySourceUnit").value);
+      updatePdfClickSelection();
+    });
+    $("pdfManualSurveyQuantity").addEventListener("input", () => {
+      if (manualQuantityLineId !== manualUnitLineId) manualSourceLineIds.delete(manualQuantityLineId);
+      manualQuantityLineId = "";
       updateManualSurveyConversion();
-      updatePdfRowStatuses();
+      updatePdfClickSelection();
     });
     $("pdfManualConsultingDays").addEventListener("input", (event) => { enforceDecimalInput(event.target, 3, (value) => Math.round(Math.max(0, Number(value) || 0) * 1000) / 1000); updatePdfRowStatuses(); });
     $("pdfManualConsultingRole").addEventListener("change", updatePdfRowStatuses);
@@ -1373,5 +1594,7 @@
   bindEvents();
   document.addEventListener("ezsekisan:estimatechange", () => { if (!currentAnalysis) restoreManualWorkflow(); });
   document.addEventListener("ezsekisan:draftrestored", restoreManualWorkflow);
+  document.addEventListener("ezsekisan:projectchanged", resetDocumentImport);
+  document.addEventListener("ezsekisan:fiscalyearchange", syncImportYear);
   loadQaImportFixture().catch((error) => app.notify(error.message || "QA用PDFを読み込めませんでした"));
 })();

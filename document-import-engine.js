@@ -17,10 +17,11 @@
 
   function normalizeCharacters(value) {
     return String(value ?? "").replace(/[①-⑳]/g, (char) => String(char.codePointAt(0) - 0x2460 + 1))
+      .replace(/[Ａ-Ｚａ-ｚ＾]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
       .replace(/[０-９．，：－＋（）／　]/g, (char) => HALFWIDTH[FULLWIDTH.indexOf(char)] || char)
       .replace(/[㎢]/g, "km2").replace(/km²/gi, "km2").replace(/平方キロメートル/g, "km2")
       .replace(/[㎡]/g, "m2").replace(/m²/gi, "m2").replace(/平方メートル/g, "m2")
-      .replace(/[㎞]/g, "km").replace(/キロメートル/g, "km").replace(/人・日/g, "人日")
+      .replace(/㎥|m³|立方メートル/gi, "m3").replace(/㎞/g, "km").replace(/キロメートル/g, "km").replace(/人・日/g, "人日")
       .replace(/\r\n?/g, "\n");
   }
 
@@ -85,72 +86,96 @@
     return options;
   }
 
+  // Keep separators until the whole cell has been parsed. Joining the digits of
+  // adjacent table cells makes "6.9 10,000m²" look like a single measurement.
+  const numberPattern = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+  const unitPattern = [...new Set((unitCatalog?.definitions || []).flatMap((entry) =>
+    unitAliases(entry.id).map((alias) => escapeRegExp(normalizeCharacters(alias).toLowerCase()))))]
+    .sort((a, b) => b.length - a.length).join("|");
+  const cellPattern = new RegExp("^(?:(" + numberPattern + ")\\s*(?:[×x]\\s*|\\s+))?(" + numberPattern
+    + ")?\\s*(" + unitPattern + ")(?:当り|当たり)?(?:\\s+(?:[×x]\\s*)?(" + numberPattern + "))?$", "i");
+  const numberOnly = new RegExp("^" + numberPattern + "$");
+  const rowSuffix = new RegExp("(?:^|\\s)((?:" + numberPattern + "\\s*(?:[×x]\\s*|\\s+))?(?:" + numberPattern
+    + ")?\\s*(?:" + unitPattern + ")(?:当り|当たり)?(?:\\s+(?:[×x]\\s*)?" + numberPattern + ")?)$", "i");
+
+  function quantityCell(text) {
+    return normalizeCharacters(text).trim().replace(/^(?:単位|数量)\s*:?\s*/, "")
+      .replace(/\s*,\s*/g, ",").replace(/\s*\.\s*/g, ".")
+      .replace(/(k?m)\s*\^\s*([23])(?=\D|$)/gi, "$1$2").trim();
+  }
+
   function detectSurveyUnitId(text, item) {
-    const source = canonicalUnit(normalizeCharacters(text).replace(/[\s,，]/g, ""));
-    const options = surveyUnitOptions(item);
-    const target = canonicalUnit(item?.unit || "");
-    const standard = options.find((option) => option.id === "standard");
-    if (standard) {
-      const standardToken = canonicalUnit(`${item.standardQuantity}${item.unit}`);
-      if (source.includes(standardToken)) return "standard";
-    }
-    if (unitCatalog) {
-      const detected = unitCatalog.definitions
-        .flatMap((entry) => unitCatalog.aliasesFor(entry.id).map((alias) => ({ id: entry.id, alias: canonicalUnit(alias) })))
-        .filter((entry) => entry.alias && source.includes(entry.alias))
-        .sort((a, b) => b.alias.length - a.alias.length)[0];
-      if (detected) return options.some((option) => option.id === detected.id || (option.id === "base" && target === detected.id)) ? (target === detected.id ? "base" : detected.id) : "";
-    } else {
-      if (/(?:^|[^a-z])ha(?:$|[^a-z])/.test(source)) return options.some((option) => option.id === "ha") ? "ha" : "base";
-      if (source.includes("km2")) return options.some((option) => option.id === "km2") ? "km2" : "base";
-      if (source.includes("m2")) return options.some((option) => option.id === "m2") ? "m2" : "base";
-      if (source.includes("km")) return options.some((option) => option.id === "km") ? "km" : "base";
-      if (/(?:^|[^a-z])m(?:$|[^a-z])/.test(source)) return options.some((option) => option.id === "m") ? "m" : "base";
-    }
-    if (target && source.includes(target)) return "base";
-    return "";
+    return splitSurveyQuantityUnit(text, item).unitId;
   }
 
   function splitSurveyQuantityUnit(text, item) {
-    const source = normalizeCharacters(text).trim();
-    const unitId = detectSurveyUnitId(source, item);
-    const compactSource = source.replace(/[\s,，]/g, "");
-    const standardToken = canonicalUnit(`${item?.standardQuantity ?? ""}${item?.unit || ""}`);
-    const isStandardUnit = unitId === "standard" && standardToken && canonicalUnit(compactSource).includes(standardToken);
-    const numeric = source.replace(/,/g, "").match(/[0-9]+(?:\.[0-9]+)?/);
-    return { unitId, quantityText: numeric && !isStandardUnit ? numeric[0] : "", isStandardUnit };
+    const source = quantityCell(text);
+    const empty = { unitId: "", quantityText: "", isStandardUnit: false };
+    if (numberOnly.test(source)) return { ...empty, quantityText: source.replace(/,/g, "") };
+    const match = source.match(cellPattern);
+    if (!match) return empty;
+    const [, leading, prefix, alias, trailing] = match.map((part) => part?.replace(/,/g, "") || "");
+    const id = canonicalUnit(alias);
+    const target = canonicalUnit(item?.unit || "");
+    const isStandardUnit = id === target && Number(item?.standardQuantity) !== 1
+      && Boolean(prefix) && Number(prefix) === Number(item?.standardQuantity);
+    // Some original tables explicitly label the unit as "1回", "1業務" etc.
+    // Keep a lone "1回" as a quantity. In "1回 3" the final cell holds the 3.
+    const singleUnitColumn = id === target && Number(item?.standardQuantity) === 1
+      && Number(prefix) === 1 && Boolean(trailing);
+    if (leading && trailing || (leading || trailing) && prefix && !isStandardUnit && !singleUnitColumn) return empty;
+    const unitId = isStandardUnit ? "standard" : id === target ? "base" : id;
+    return { unitId, quantityText: leading || trailing || (isStandardUnit ? "" : prefix), isStandardUnit };
   }
 
   function convertSurveyQuantity(value, sourceUnitId, item) {
-    const rawQuantity = Math.max(0, Number(String(value).replace(/,/g, "")) || 0);
-    const options = surveyUnitOptions(item);
-    const sourceUnit = options.find((option) => option.id === sourceUnitId) || options.find((option) => option.id === "base") || options[0];
-    const compatible = Number.isFinite(sourceUnit.factor);
-    const quantity = compatible ? Math.round(rawQuantity * sourceUnit.factor * 1000000) / 1000000 : null;
-    return { rawQuantity, sourceUnitId: sourceUnit.id, sourceUnitLabel: sourceUnit.label, factor: sourceUnit.factor, quantity, unit: item?.unit || "式", compatible };
+    const text = quantityCell(value);
+    const rawQuantity = numberOnly.test(text) ? Number(text.replace(/,/g, "")) : NaN;
+    const sourceUnit = surveyUnitOptions(item).find((option) => option.id === sourceUnitId);
+    const factor = sourceUnit?.factor;
+    const scaled = rawQuantity * factor;
+    const compatible = Number.isFinite(factor) && Number.isFinite(scaled) && scaled <= Number.MAX_SAFE_INTEGER;
+    // Remove only binary floating point noise. Rounding a real seventh decimal
+    // can turn an unsupported input into a valid quantity with a different cost.
+    const rounded = Number(scaled.toFixed(6));
+    const quantity = !compatible ? null
+      : Math.abs(scaled - rounded) <= 4 * Number.EPSILON * Math.abs(scaled) ? rounded : scaled;
+    return { rawQuantity, sourceUnitId, sourceUnitLabel: sourceUnit?.label || "", factor, quantity, unit: item?.unit || "", compatible };
   }
 
-  function scaledSurveyQuantity(line, item) {
-    const sourceUnitId = detectSurveyUnitId(line, item);
-    const option = surveyUnitOptions(item).find((entry) => entry.id === sourceUnitId);
-    if (!option || option.id === "base" || option.compatible === false) return null;
-    const normalized = canonicalUnit(normalizeCharacters(line).replace(/,/g, ""));
-    const token = option.id === "standard" ? canonicalUnit(`${item.standardQuantity}${item.unit}`) : canonicalUnit(option.label);
-    const index = normalized.indexOf(token);
-    if (index < 0) return null;
-    const trailing = normalized.slice(index + token.length).replace(/^当り/, "");
-    const match = trailing.match(/^\s*([0-9]+(?:\.[0-9]+)?)(?!\s*\/)/);
-    return match ? convertSurveyQuantity(match[1], sourceUnitId, item) : null;
+  function surveyQuantityForRow(line, item) {
+    const source = quantityCell(line);
+    if (compact(source) === compact(item.name)) return null;
+    const suffix = source.match(rowSuffix);
+    let parsed = suffix && splitSurveyQuantityUnit(suffix[1], item);
+    if (!parsed) {
+      // One combined PDF string may contain the whole task name and quantity.
+      const match = source.match(new RegExp("(?<![0-9.,/＋+−-])(" + numberPattern + "(?:" + unitPattern + "))$", "i"));
+      if (!match || /[−/+\-▲△]\s*$/.test(source.slice(0, match.index))) return null;
+      parsed = splitSurveyQuantityUnit(match[1], item);
+    } else {
+      const before = source.slice(0, suffix.index);
+      if (/[−/+\-▲△]\s*$/.test(before)) return null;
+      // An original and a revised quantity can appear side by side. Preserve
+      // a standard amount inside an exact task name, but don't choose a column.
+      if (rowSuffix.test(before) && compact(before) !== compact(item.name)) return null;
+    }
+    if (!parsed?.quantityText || !parsed.unitId) return null;
+    const result = convertSurveyQuantity(parsed.quantityText, parsed.unitId, item);
+    return result.compatible && result.quantity > 0 ? result : null;
   }
 
   function numericMatches(line, aliases) {
-    const source = normalizeCharacters(line).replace(/,/g, "");
-    const unitPattern = aliases.map(escapeRegExp).join("|");
-    const regex = new RegExp(`(^|[^/\\d])([0-9]+(?:\\.[0-9]+)?)\\s*(?:${unitPattern})(?![a-zA-Z0-9])`, "gi");
+    const source = normalizeCharacters(line);
+    const unitNames = aliases.map(escapeRegExp).join("|");
+    const regex = new RegExp("(^|[^/\\d.,+−-])(" + numberPattern + ")\\s*(?:" + unitNames + ")(?![a-zA-Z0-9])", "gi");
     const values = [];
     let match;
-    while ((match = regex.exec(source))) values.push({ value: Number(match[2]), index: match.index + match[1].length });
-    return values.filter((entry) => Number.isFinite(entry.value));
+    while ((match = regex.exec(source))) {
+      const value = Number(match[2].replace(/,/g, ""));
+      if (Number.isFinite(value)) values.push({ value, index: match.index + match[1].length });
+    }
+    return values;
   }
 
   function surveyMatchScore(line, item) {
@@ -158,7 +183,7 @@
     const codeKey = compact(item.code);
     const nameKey = compact(item.name);
     let score = 0;
-    if (codeKey && lineKey.includes(codeKey)) score += 120;
+    if (codeKey && new RegExp("(^|[^0-9-])" + escapeRegExp(codeKey) + "(?![0-9-])").test(normalizeCharacters(line))) score += 120;
     if (nameKey && lineKey.includes(nameKey)) score += 100;
     const base = compact(String(item.name).split(/[（(]/)[0]);
     if (base.length >= 4 && lineKey.includes(base)) score += 45;
@@ -179,21 +204,21 @@
         .sort((a, b) => b.score - a.score);
       if (!ranked.length) return;
       const best = ranked[0];
-      const scaled = scaledSurveyQuantity(line, best.item);
-      const values = scaled ? [] : numericMatches(line, unitAliases(best.item.unit));
-      if (!scaled && !values.length) return;
-      const quantity = scaled?.quantity ?? values[values.length - 1].value;
+      const scaled = surveyQuantityForRow(line, best.item);
+      if (!scaled) return;
+      const quantity = scaled.quantity;
       const ambiguous = Boolean(ranked[1] && ranked[1].score >= best.score - 5);
       const confidence = best.score >= 100 && !ambiguous ? "high" : best.score >= 60 && !ambiguous ? "medium" : "low";
       found.push({
         id: `survey-${page.pageNumber}-${lineIndex}-${best.item.code}`,
+        lineIndex,
         kind: "survey",
         selected: confidence !== "low",
         code: best.item.code,
         quantity,
-        sourceQuantity: scaled?.rawQuantity,
-        sourceUnitId: scaled?.sourceUnitId,
-        sourceUnitLabel: scaled?.sourceUnitLabel,
+        sourceQuantity: scaled.rawQuantity,
+        sourceUnitId: scaled.sourceUnitId,
+        sourceUnitLabel: scaled.sourceUnitLabel,
         unit: best.item.unit,
         label: best.item.name,
         page: page.pageNumber,
@@ -231,6 +256,7 @@
     const found = [];
     lines.forEach((line, lineIndex) => {
       const lineKey = compact(line);
+      if (/[−+\-▲△]\s*\d+(?:\.\d+)?\s*人/.test(line)) return;
       roles.forEach((role) => {
         const roleKey = compact(role.name);
         if (!roleKey || !lineKey.includes(roleKey)) return;
@@ -247,6 +273,7 @@
         found.push({
           id: `consulting-${page.pageNumber}-${lineIndex}-${role.id}`,
           kind: "consulting",
+          lineIndex,
           selected: true,
           serviceType,
           taskName,
@@ -269,16 +296,23 @@
       const lineKey = compact(line);
       COST_LABELS.forEach((definition) => {
         if (!definition.patterns.some((pattern) => lineKey.includes(compact(pattern)))) return;
-        const moneySource = normalizeCharacters(line).replace(/(?<=\d)[,.](?=\d{3}\s*円)/g, "").replace(/,/g, "");
-        const money = moneySource.match(/([0-9]+(?:\.[0-9]+)?)\s*円/);
-        if (!money) return;
+        const moneySource = normalizeCharacters(line);
+        const matches = [...moneySource.matchAll(/[\d.,]+\s*円/g)];
+        if (matches.length !== 1 || /[−+\-▲△(]\s*[￥¥]?\s*$/.test(moneySource.slice(0, matches[0].index))) return;
+        const money = matches[0][0].replace(/\s*円$/, "");
+        const grouped = /^\d{1,3}(?:,\d{3})+$/.test(money)
+          || page.method === "ocr" && /^\d{1,3}(?:\.\d{3})+$/.test(money);
+        if (!grouped && !/^\d+$/.test(money)) return;
+        const amount = Number(money.replace(/[,.]/g, ""));
+        if (!Number.isSafeInteger(amount) || amount <= 0) return;
         found.push({
           id: `cost-${page.pageNumber}-${lineIndex}-${definition.key}`,
           kind: "consultingCost",
+          lineIndex,
           selected: false,
           costKey: definition.key,
           label: definition.label,
-          amount: Math.floor(Number(money[1])),
+          amount,
           page: page.pageNumber,
           method: page.method,
           confidence: "low",
@@ -367,8 +401,10 @@
 
     firstPageEntries.forEach((entry) => {
       const explicit = fieldFromLines([entry], METADATA_DEFINITIONS[0]);
-      const rawValue = explicit?.value || visibleLine(entry.text).replace(/^[|｜:：・\-\s]+|[|｜:：・\-\s]+$/g, "");
+      const rawValue = explicit?.value || visibleLine(entry.text).replace(/^[|｜:：・\-\s]+|[|｜:：・\-\s]+$/g, "")
+        .replace(/^(?:業務名|業務件名|件名|委託名)\s*(?:[|｜:]|\s)\s*/, "");
       const value = visibleLine(rawValue).slice(0, 180);
+      if (!explicit && (/(?:[0-9,.]+|一式)\s*業務$/.test(value) || /(?:作業計画|現地踏査|打合せ|業務着手時|成果物納入時)\s*業務$/.test(value))) return;
       if (!value.endsWith("業務") || value.length < 5 || excluded.test(value) || genericBusinessName.test(compact(value))) return;
       candidates.push({
         entry,
@@ -457,11 +493,7 @@
   function deduplicate(candidates) {
     const seen = new Set();
     return candidates.filter((candidate) => {
-      const key = candidate.kind === "survey"
-        ? `${candidate.kind}:${candidate.code}:${candidate.quantity}:${candidate.page}`
-        : candidate.kind === "consulting"
-          ? `${candidate.kind}:${candidate.serviceType}:${candidate.taskName}:${candidate.role}:${candidate.days}:${candidate.page}`
-          : `${candidate.kind}:${candidate.costKey}:${candidate.amount}:${candidate.page}`;
+      const key = candidate.id;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;

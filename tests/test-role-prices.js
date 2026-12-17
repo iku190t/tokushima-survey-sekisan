@@ -13,6 +13,15 @@ const engine = require(path.join(__dirname, "..", "engine.js"));
 const master = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "data", "master-r8.json"), "utf8"));
 
 assert.deepStrictEqual(Array.from(Object.keys(presets).sort()), ["2022", "2023", "2024", "2025", "2026"]);
+// 国交省 設計業務委託等技術者単価 令和8年度 p.5
+// https://www.mlit.go.jp/tec/content/001981914.pdf#page=5
+assert.deepStrictEqual({ ...presets[2026].roles }, {
+  designPrincipal: 90300, designDirector: 82800, designLead: 70900, designEngineerA: 62600,
+  designEngineerB: 49300, designEngineerC: 42500, designTechnician: 36700,
+  surveyChief: 61000, surveyEngineer: 52700, surveyAssistantEngineer: 41300, surveyAssistant: 37700,
+  surveyWorker: 29600, pilot: 62000, mechanic: 44200, cameraOperator: 51600, cameraAssistant: 38100, boatOperator: 42000,
+  geologyEngineer: 58300, geologyChiefOperator: 45500, geologyOperator: 35200
+});
 assert.strictEqual(presets[2026].roles.surveyChief, 61000, "R8 測量主任技師");
 assert.strictEqual(presets[2026].roles.designPrincipal, 90300, "R8 設計・主任技術者");
 assert.strictEqual(presets[2026].roles.designEngineerA, 62600, "R8 設計・技師A");
