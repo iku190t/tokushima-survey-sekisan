@@ -50,14 +50,17 @@ for (const master of masters) {
     assert.strictEqual(small.adjustmentSkipped, true, "諸経費から調整できない場合は警告対象");
     assert.strictEqual(small.businessPrice, small.directMeasurement + small.overheadBeforeAdjustment);
   }
-  assert.strictEqual(master.workItems.length, 134, `${year}: 134作業項目`);
+  assert.strictEqual(master.workItems.length, year === 2026 ? 145 : 150, `${year}: 点群個別工程を含む作業項目`);
+  assert.strictEqual(master.audit.standardItemCount, master.workItems.length);
   assert.ok(master.audit.method.includes("国土交通省"), `${year}: 国交省資料による全国標準参考として表示する`);
   assert.ok(master.audit.limitations.some((text) => text.includes("独自歩掛")), `${year}: 地域差分の限界を明記`);
   assert.ok(master.audit.limitations.some((text) => text.includes("原表ページは未対応")), `${year}: 現行全編の項目別ページが未対応であることを明記する`);
   assert.ok(master.sourceLinks.some((source) => source.url.includes("mlit.go.jp/tec/content/")), `${year}: 国交省基準PDFを出典表示`);
   assert.ok(master.sourceLinks.some((source) => source.label.includes("技術者単価")), `${year}: 国交省技術者単価を出典表示`);
   assert.ok(master.sourceLinks.every((source) => source.url.includes("mlit.go.jp")), `${year}: 出典を国交省公式資料だけにする`);
-  assert.ok(master.workItems.every((item) => !item.source?.standardPage && !item.source?.ratioPage), `${year}: 県版全編のページ番号を全国標準へ流用しない`);
+  assert.ok(master.workItems.every((item) => item.pointCloudBundle
+    ? item.source.url.startsWith("https://www.mlit.go.jp/tec/content/") && item.source.url.endsWith("#page=" + item.source.standardPage)
+    : !item.source?.standardPage && !item.source?.ratioPage), `${year}: 県版全編のページ番号を全国標準へ流用しない`);
 
   assert.deepStrictEqual(
     [master.overhead.lowerRate, master.overhead.upperRate, master.overhead.a, master.overhead.b],

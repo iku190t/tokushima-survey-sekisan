@@ -55,7 +55,9 @@ assert.ok(ui.includes("openManualMapper") && ui.includes("addManualCandidate") &
 assert.ok(ui.includes("surveyCategoryOptions") && ui.includes("populateManualSurveyItems") && ui.includes("pdfManualSurveyCategory"), "長い測量項目を分類で絞り込んで詳細項目を選べる");
 assert.ok(html.includes('src="data/consulting-work-catalog.js?v=') && ui.includes("CONSULTING_WORK_CATALOG") && ui.includes("CONSULTING_RULE_PACK"), "PDF取込と本体が同じキーワード定義・公式作業項目規則を使う");
 assert.ok(ui.includes("updateManualConsultingTasks") && ui.includes("updateManualConsultingItemsForGroup") && ui.includes("pdfManualConsultingRuleGroup") && ui.includes("pdfManualConsultingTaskTemplate"), "設計・調査計画・地質も積算基準の作業区分から公式作業項目を選べる");
-assert.ok(ui.includes("isAutomaticConsultingRule") && ui.includes("automaticRuleForCandidate") && ui.includes("classifyPresetCoverage") && ui.includes("analysis.candidates = analysis.candidates.filter") && ui.includes("candidate.inputPending = true"), "PDF取込も条件式まで完成した全国標準項目へ安全に照合し、数量・条件待ち候補にする");
+assert.ok(ui.includes("consultingRuleForCandidate") && ui.includes("classifyPresetCoverage") && ui.includes("analysis.candidates = analysis.candidates.filter") && ui.includes("candidate.inputPending = true"), "PDFの自動判定は条件式まで完成した全国標準項目へ安全に照合し、数量・条件待ち候補にする");
+assert.ok(ui.includes('!coverage.canCalculate && coverage.status !== "incomplete-rule"') && ui.includes("consultingEntryMode") && ui.includes('rule.coverage.status !== "market-rate-input"'), "手動積算と市場単価は参照専用表を除いて選べるが、人工からは自動判定しない");
+assert.ok(ui.includes("consultingServiceLabel") && ui.includes("地質解析") && ui.includes("地質一般") && ui.includes("職種別の人工・算出根拠") && ui.includes("数量・市場単価・根拠"), "同名の地質工種・入力内容を区別する");
 assert.ok(!ui.includes("consultingMaster.taskNames") && ui.includes("referenceRuleId: rule.id"), "PDF反映先に旧式の汎用作業名を使わず公式規則IDを保持する");
 assert.ok(!html.includes("PDF原文（確認用）") && !html.includes('id="pdfManualSourceText"') && !ui.includes("updateManualSourceSummary"), "PDF上で確認できる原文を右側へ重複表示しない");
 for (const keyword of ["道路", "橋梁", "河川・水辺", "ボーリング", "原位置試験", "解析"]) assert.ok(workCatalog.includes(`label: "${keyword}"`), `PDF取込にも${keyword}キーワードを共有する`);
@@ -142,7 +144,7 @@ assert.ok(html.includes('<span class="sr-only">積算基準の作業区分</span
 assert.ok(ui.includes("conversion.hidden = true") && ui.includes("conversion.hidden = false"), "数量と単位が揃った場合だけ換算結果を表示する");
 for (const size of ["font-size: 13px", "font-size: 11px", "font-size: 12px"]) assert.ok(css.includes(size), `PDF右入力欄の文字を拡大する: ${size}`);
 assert.ok(ui.includes("const inputPending = !(quantity > 0)") && ui.includes("quantity: inputPending ? null : quantity") && ui.includes("splitSurveyQuantityUnit"), "数量・単位未入力でも項目を入力待ち候補にし、数字付き単位を分離する");
-assert.ok(app.includes("数量未入力（計算対象外）") && app.includes("!line.inputPending") && consulting.includes("数量・適用条件未入力") && consulting.includes("const pendingLines = current.lines.filter((line) => line.inputPending") && consulting.includes("completeImportedPreset"), "未入力行を4業務画面に明示し、PDF作業項目は通常の数量・条件入力へ接続する");
+assert.ok(app.includes("数量未入力（計算対象外）") && app.includes("!line.inputPending") && consulting.includes('required + "未入力"') && ["人工・根拠", "数量・単価", "数量・条件"].every((text) => consulting.includes(text)) && consulting.includes("const pendingLines = current.lines.filter((line) => line.inputPending") && consulting.includes("completeImportedPreset"), "未入力行を4業務画面に明示し、PDF作業項目は通常の数量・条件入力へ接続する");
 assert.ok(ui.includes("surveyResult.addedIndexes") && ui.includes("detail.result?.addedIndexes") && app.includes("addedIndexes.push(") && consulting.includes("addedIndexes.push("), "反映に成功した行だけを反映待ちから外す");
 assert.ok(ui.includes("ezsekisan:projectchanged") && ui.includes("generation !== importGeneration") && ui.includes("currentAnalysis.masterId !== activeMaster().id"), "取込み中の案件変更と年度の混在を防止する");
 assert.ok(reader.includes("recognizeCanvas(worker, canvas)") && reader.includes('method: "ocr", preview'), "写真もOCR座標付きのドラッグ画面を使う");

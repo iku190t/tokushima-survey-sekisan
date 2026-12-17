@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { chromium } = require("playwright");
 const root = path.resolve(__dirname, "..");
-const expected = { design: 38, planning: 33, geology: 14 };
+const expected = { design: 226, planning: 67, geology: 27 };
 
 (async () => {
   const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
@@ -41,50 +41,154 @@ const expected = { design: 38, planning: 33, geology: 14 };
       for (const [scope, count] of Object.entries(expected)) {
         await page.click(`.view-tab[data-business-scope="${scope}"]`);
         await page.click('[data-consulting-keyword="all"]');
-        const seen = new Set();
-        for (const family of await options(group)) {
-          await page.selectOption(group, family);
-          for (const id of await options(preset)) {
-            assert.ok(id.includes("-" + year + "-") || id === "design-note-r" + (year - 2018), id);
-            assert.ok(!seen.has(id), id);
-            seen.add(id);
-            await page.selectOption(preset, id);
-            const amount = page.locator(".consulting-rule-quantity");
-            assert.ok(await amount.count() > 0, id);
-            for (const field of await amount.all()) {
-              assert.equal(await field.inputValue(), "", id + " quantity must start empty");
-              await field.fill("1");
+        const test = await page.evaluate(({scope,year}) => {
+          const app=window.EzSekisanApp, consulting=window.EzSekisanConsulting;
+          const get=id=>document.getElementById(id);
+          const all=s=>[...document.querySelectorAll(s)];
+          const enter=(el,value,event="change")=>{
+            el.value=String(value);
+            if(el.value!==String(value))throw new Error("Missing option "+value);
+            el.dispatchEvent(new Event(event,{bubbles:true}));
+          };
+          const group=get("consultingRuleGroup"), preset=get("consultingPreset");
+          const counts={auto:0,manual:0,market:0};
+          const ids=new Set(), failures=[];
+          for (const family of [...group.options].map(o=>o.value)) {
+            enter(group,family);
+            for (const {value:id,dataset:{mode}} of [...preset.options]) {
+              try {
+                if(ids.has(id)) throw new Error("Duplicate "+id);
+                ids.add(id);
+                enter(preset,id);
+                if(mode==="manual"){
+                  const fields=all(".manual-walk-days");
+                  if(!fields.length || fields.some(el=>el.value)) throw new Error("人工欄");
+                  enter(fields[0],1.25,"input");
+                  enter(get("manualWalkBasis"),"合成例　原表と条件を確認して算出","input");
+                } else if (mode==="market"){
+                  const unit=get("consultingMarketUnit");
+                  if (!unit.value) enter(unit,"m");
+                  if(get("consultingMarketQuantity").value) throw new Error("数量の初期値");
+                  enter(get("consultingMarketQuantity"),2,"input");
+                  enter(get("consultingMarketUnitPrice"),18000,"input");
+                  enter(get("consultingMarketSource"),"試験用単価","input");
+                } else {
+                  const fields=all(".consulting-rule-quantity");
+                  if(!fields.length || fields.some(el=>el.value)) throw new Error("数量欄");
+                  for(const el of fields) enter(el,Math.max(1,Number(el.min||0)),"input");
+                }
+                for (const el of all("select.consulting-rule-condition")) enter(el,el.options[1].value);
+                for (const el of all("input.consulting-rule-condition[type=number]")) enter(el,Math.max(0.5, Number(el.min||0)),"input");
+                get("addConsultingPresetButton").click();
+                const result=consulting.getResult(), data=app.getEstimate().consulting;
+                if(!result.lines.length || result.excludedLines.length || result.lines.some(row=>!(row.amount>0)) ||
+                  !(result.totals.total>0) || !Number.isSafeInteger(result.totals.total) ||
+                  result.lines.length!==get("consultingLineBody").rows.length ||
+                  !get("consultingTotalAmount").textContent.includes(result.totals.total.toLocaleString("ja-JP")) ||
+                  /NaN|undefined|\[object Object\]/.test(get("consultingLineBody").textContent) ||
+                  data.lines.some(row=>row.standardWalk?.id!==id || row.standardWalk?.fiscalYear!==year)){
+                  throw new Error(JSON.stringify([get("consultingPresetStatus").textContent,result.excludedLines[0]?.reason,result.lines.map(l=>l.amount)]));
+                }
+                if (mode==="manual" && !data.lines[0].standardWalk?.manualLabor) throw new Error("人工モード");
+                if (mode==="market" && result.lines[0].amount!==36000) throw new Error("単価");
+                if (mode==="market" && (["2-4","2-5","2-6"].includes(family) ?
+                  result.totals.geologyIndirect!==36000 || result.totals.geologyLabor!==0 :
+                  result.totals.geologyIndirect!==0 || result.totals.geologyLabor!==36000)) throw new Error("間接調査費と直接調査費の分類");
+                if (mode==="manual" && !window.checkedManual) {
+                  window.checkedManual=true;
+                  document.querySelector(".edit-consulting-preset").click();
+                  if(get("manualWalkBasis").value!==data.lines[0].standardWalk.manualBasis || +all(".manual-walk-days")[0].value!==1.25) throw new Error("人工編集の復元");
+                  enter(all(".manual-walk-days")[0],2.5,"input");
+                  get("addConsultingPresetButton").click();
+                  if(data.lines.length!==1 || +data.lines[0].days!==2.5) throw new Error("人工更新");
+                }
+                if (family==="2-3" && scope==="design" && result.totals.computerUse!==Math.floor(result.totals.designLabor*2/100)) throw new Error("計算機");
+                if (family==="4-2" && scope==="geology" && !(result.totals.softGroundLabor>0)) throw new Error("軟弱地盤");
+                document.querySelector(".delete-consulting-line").click();
+                if(consulting.getResult().totals.total!==0 || data.lines.length) throw new Error("削除");
+                counts[mode]++;
+              } catch(err){
+                failures.push([id,mode,err.message]);
+                if(failures.length>5) return {failures};
+                app.getEstimate().consulting.lines=[];
+                document.dispatchEvent(new CustomEvent("ezsekisan:estimatechange"));
+              }
             }
-            for (const field of await page.locator("select.consulting-rule-condition").all()) await field.selectOption({ index: 1 });
-            for (const field of await page.locator("input.consulting-rule-condition[type=number]").all()) await field.fill("0.5");
-            await page.click(add);
-            assert.deepEqual(errors, [], id + " " + errors);
-            const { totals, lines, excluded } = await result();
-            assert.ok(lines.length && lines.every((row) => row.amount > 0), id);
-            assert.equal(excluded, 0, id);
-            assert.ok(totals.total > 0, id);
-            assert.equal(await page.locator("#consultingLineBody tr").count(), lines.length, id);
-            assert.ok(!(await page.locator("#consultingLineBody").textContent()).includes("[object Object]"));
-            assert.ok((await page.locator("#consultingTotalAmount").textContent()).includes(totals.total.toLocaleString("ja-JP")), id);
-            if (family === "2-3" && scope === "design") {
-              assert.equal(totals.computerUse, Math.floor(totals.designLabor * 2 / 100));
-              await page.locator(".edit-consulting-preset").last().click();
-              assert.equal(await page.inputValue(".consulting-rule-quantity"), "1");
-              await page.fill(".consulting-rule-quantity", "2");
-              await page.selectOption('[data-condition-id="terrain"]', "mountain");
-              await page.click(add);
-              const updated = await result();
-              assert.equal(updated.lines.length, lines.length, "全職種をまとめて更新し元の明細を残さない");
-              assert.ok(updated.lines.every((line, i) => line.days > 2 * lines[i].days));
-              assert.equal(await page.inputValue('[data-condition-id="terrain"]'), "mountain");
-            }
-            await clear();
           }
+          const expectedIds=window.CONSULTING_RULE_PACK.rules.filter(p=>p.fiscalYear===year && (scope==="geology"?p.serviceType.startsWith("geology"):p.serviceType===scope)).filter(p=>{
+            const family=window.CONSULTING_RULE_PACK.families.find(f=>f.serviceType===p.serviceType && f.familyCode===p.familyCode && f.fiscalYear===year);
+            return window.ConsultingEngine.classifyPresetCoverage(p,window.ConsultingEngine.findConditionRule(p,window.CONSULTING_CONDITION_RULES,year),family).status!=="reference-only";
+          }).map(p=>p.id);
+          return {failures,counts,missing:expectedIds.filter(id=>!ids.has(id)),n:ids.size};
+        },{scope,year});
+        assert.deepEqual(test.failures,[],String(year)+" "+scope+" "+JSON.stringify(test.failures));
+        assert.deepEqual(test.missing,[]);
+        assert.deepEqual(errors,[]);
+        assert.equal(test.counts.auto, count, scope);
+        assert.equal(test.n, {design:321, planning:year === 2026 ? 122 : 114, geology:116}[scope]);
+        assert.equal(test.counts.market,scope==="geology"?87:0);
+        console.log(year,scope,test.n,test.counts);
+        if (scope==="design") {
+          await page.selectOption(group,"2-3");
+          await page.fill(".consulting-rule-quantity","1");
+          await page.selectOption('[data-condition-id="terrain"]',{index:1});
+          await page.click(add);
+          const {lines}=await result();
+          await page.locator(".edit-consulting-preset").last().click();
+          assert.equal(await page.inputValue(".consulting-rule-quantity"),"1");
+          await page.fill(".consulting-rule-quantity","2");
+          await page.selectOption('[data-condition-id="terrain"]',"mountain");
+          await page.click(add);
+          const updated=await result();
+          assert.equal(updated.lines.length,lines.length);
+          assert.ok(updated.lines.every((line,i)=>line.days>2*lines[i].days));
+          assert.equal(await page.inputValue('[data-condition-id="terrain"]'),"mountain");
+          await clear();
+          await page.selectOption(group,"8-2");
+          const bridge = await page.locator(preset).evaluate(select => [...select.options].find(o=>o.text.includes("3径間連続ポストテンションT桁橋"))?.value);
+          assert.ok(bridge);
+          await page.selectOption(preset,bridge);
+          const condition = id => page.locator('[data-condition-id="'+id+'"]');
+          await page.fill(".consulting-rule-quantity","1");
+          await condition("count-structure").selectOption("3");
+          assert.equal(await condition("count-shape").isVisible(),false);
+          await condition("count-spans").selectOption("3");
+          await condition("bridgeLength").fill("168");
+          assert.ok((await page.textContent("#consultingConditionSummary")).includes("0.6倍"));
+          await condition("count-structure").selectOption("1");
+          await condition("count-prelim").selectOption("2");
+          await condition("count-shape").selectOption("4");
+          await page.click(add);
+          const bridgeFactor = () => page.evaluate(() => window.EzSekisanApp.getEstimate().consulting.lines[0].standardWalk.correctionFactor);
+          assert.equal(await bridgeFactor(),2.048);
+          const basicBridge = await result();
+          assert.ok(basicBridge.lines.length>0 && !basicBridge.excluded);
+          await page.locator(".edit-consulting-preset").first().click();
+          assert.equal(await condition("bridgeLength").inputValue(),"168");
+          await condition("count-structure").selectOption("2");
+          await condition("bridgeLength").fill("160");
+          await page.click(add);
+          assert.equal(await bridgeFactor(),1.31235);
+          const similarBridge = await result();
+          assert.equal(similarBridge.lines.length,basicBridge.lines.length);
+          assert.ok(similarBridge.totals.total>0 && similarBridge.totals.total<basicBridge.totals.total);
+          await clear();
         }
-        assert.equal(seen.size, count, scope);
-        console.log(year, scope, seen.size, "added, priced and removed");
       }
     }
+    await page.selectOption(group,"2-1");
+    await page.selectOption(preset,"geologyGeneral-2024-market-rock-66-0");
+    await page.selectOption('[data-condition-id="rockBoreDepth"]',"80");
+    await page.selectOption('[data-condition-id="boringDirection"]',"inclined");
+    await page.fill("#consultingMarketQuantity","60");
+    await page.fill("#consultingMarketUnitPrice","10001");
+    await page.fill("#consultingMarketSource","試験用単価");
+    await page.click(add);
+    assert.equal((await result()).lines[0].amount,12701*60);
+    await page.click(".edit-consulting-preset");
+    assert.equal(await page.inputValue('[data-condition-id="rockBoreDepth"]'),"80");
+    assert.equal(await page.inputValue("#consultingMarketQuantity"),"60");
+    await clear();
     await page.selectOption(group, "3-5");
     await page.selectOption("#consultingPricingMode", "market");
     await page.selectOption("#consultingMarketUnit", "km");
@@ -121,7 +225,7 @@ const expected = { design: 38, planning: 33, geology: 14 };
     await page.fill(".consulting-rule-quantity", "1");
     await page.selectOption("select.consulting-rule-condition", { index: 4 });
     await page.fill("input.consulting-rule-condition[type=number]", "0.601");
-    assert.ok((await page.locator("#consultingPresetStatus").textContent()).includes("上限"));
+    assert.ok((await page.locator("#consultingPresetStatus").textContent()).includes("0.6km²以下"));
     await page.fill("input.consulting-rule-condition[type=number]", "0.6");
     await page.click(add);
     assert.equal((await result()).lines[0].days, 2.7);

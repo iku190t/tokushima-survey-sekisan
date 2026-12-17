@@ -47,7 +47,7 @@ const supportedCounts = {
   2025: { design: 313, planning: 109, geology: 40 },
   2026: { design: 313, planning: 117, geology: 40 }
 };
-const automaticCounts = { design: 37, planning: 33, geology: 14 };
+const automaticCounts = { design: 207, planning: 62, geology: 27 };
 for (const [yearText, expected] of Object.entries(supportedCounts)) {
   const year = Number(yearText);
   for (const [scope, expectedCount] of Object.entries(expected)) {

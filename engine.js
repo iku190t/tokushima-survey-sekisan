@@ -88,7 +88,38 @@
     }, 0);
   }
 
-  function calculateItem(line, master, options = {}) {
+  // 点群の測定面積に掛ける式には定額分も含まれる。同じ測量・作業グループの
+  // 工程間でのみ共用し、別工区の機械経費等が消えないようグループ名で区別する。
+  function pointCloudKey(line) {
+    const item = line.masterItem || line;
+    return item.pointCloudBundle + "|" + String(line.pointCloudGroup ?? "").trim();
+  }
+
+  function pointCloudActive(line) {
+    const item = line.masterItem || line;
+    return item.pointCloudBundle && !line.inputPending && !line.unavailable
+      && number(line.quantity) > 0 && number(line.quantity) <= item.applicability.maximum
+      && roundHalfUp(1 + number(line.correctionRate), 2) > 0;
+  }
+
+  function pointCloudIssue(line, lines) {
+    const item = line.masterItem || line;
+    if (!item.pointCloudDetail || !pointCloudActive(line)) return "";
+    const key = pointCloudKey(line);
+    const group = lines.filter((row) => pointCloudActive(row) && pointCloudKey(row) === key);
+    if (group.some((row) => !(row.masterItem || row).pointCloudDetail)) {
+      return "同じ作業グループに作業一式があるため、個別工程は計上しません。一式を削除するか、別作業ならグループ名を変えてください。";
+    }
+    if (new Set(group.map((row) => (row.masterItem || row).code)).size !== group.length) {
+      return "同じ作業グループで工程が重複しています。重複行を削除するか、別作業ならグループ名を変えてください。";
+    }
+    if (group.some((row) => number(row.quantity) !== number(line.quantity))) {
+      return "同じ作業グループの測定面積が異なります。面積をそろえるか、別作業ならグループ名を変えてください。";
+    }
+    return "";
+  }
+
+  function calculateItem(line, master, options = {}, includeSharedExpense = true) {
     const item = line.masterItem || line;
     const quantity = line.inputPending ? 0 : normalizeQuantity(line.quantity, item, master);
     const standardQuantity = Math.max(1e-9, number(item.standardQuantity, 1));
@@ -112,7 +143,8 @@
     const appliedQuantity = excluded ? 0 : Math.min(quantity, item.quantityCap ?? Infinity);
 
     const standardLabor = floorYen(roleCost(item.laborDays, master.roles));
-    const standardMachine = item.expenseFormula
+    const applyExpense = Boolean(item.expenseFormula && includeSharedExpense);
+    const standardMachine = applyExpense
       ? floorYen((number(item.expenseFormula.a) * standardQuantity + number(item.expenseFormula.b)) * number(item.expenseFormula.unit, 1000))
       : floorYen(standardLabor * number(item.machineRate));
     const standardCommunication = floorYen(standardLabor * number(item.communicationRate));
@@ -144,7 +176,7 @@
     let labor = nationalUnitTable
       ? floorYen(laborUnitPrice * priceCount)
       : floorYen(standardLabor * quantityFactor * correctionFactor);
-    let machine = item.expenseFormula && appliedQuantity > 0
+    let machine = applyExpense && appliedQuantity > 0
       ? floorYen((number(item.expenseFormula.a) * appliedQuantity + number(item.expenseFormula.b)) * number(item.expenseFormula.unit, 1000))
       : floorYen(labor * number(item.machineRate));
     let communication = floorYen(labor * number(item.communicationRate));
@@ -184,6 +216,11 @@
       code: item.code,
       name: item.name,
       category: item.category,
+      ...(item.pointCloudBundle ? {
+        pointCloudGroup: String(line.pointCloudGroup ?? "").trim(),
+        pointCloudDetail: Boolean(item.pointCloudDetail),
+        sharedExpenseApplied: applyExpense && appliedQuantity > 0
+      } : {}),
       standard: item.standard,
       standardQuantity,
       unit: item.unit || "式",
@@ -226,9 +263,47 @@
     };
   }
 
+  function calculateSurveyLines(input, master, options) {
+    const groups = new Map();
+    const valid = input.filter((line) => !pointCloudIssue(line, input));
+    for (const line of valid) {
+      if (!(line.masterItem || line).pointCloudDetail || !pointCloudActive(line)) continue;
+      const key = pointCloudKey(line);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(line);
+    }
+    // 原表で先の工程に機械経費等を集約。画面の並べ替えで金額が変わらない。
+    const details = new Map();
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const item = (row) => row.masterItem || row;
+      group.sort((a, b) => item(a).code.localeCompare(item(b).code));
+      group.forEach((line, i) => details.set(line, calculateItem(line, master, options, i === 0)));
+      const rows = group.map((line) => details.get(line));
+      const first = rows[0];
+      if (!rows.every((row) => row.correctionFactor === first.correctionFactor && row.precisionRate === first.precisionRate)) continue;
+      // 同一補正の工程は選択した人工を合算して一度だけ端数処理する。
+      // 全工程を選んだときに従来の作業一式と一致し、単独の工程を削除しても再計算できる。
+      const laborDays = {};
+      for (const line of group) {
+        for (const [role, days] of Object.entries(item(line).laborDays)) {
+          laborDays[role] = (laborDays[role] || 0) + number(days);
+        }
+      }
+      const merged = calculateItem({ ...group[0], masterItem: { ...item(group[0]), laborDays } }, master, options);
+      const difference = (field) => merged[field] - rows.reduce((amount, row) => amount + row[field], 0);
+      first.groupAdjustment = difference("total");
+      first.groupPrecisionAdjustment = difference("precision");
+      for (const field of ["labor", "precisionLabor", "precision", "roundingAdjustment", "directWork", "total"]) {
+        first[field] += difference(field);
+      }
+    }
+    return valid.map((line) => details.get(line) || calculateItem(line, master, options));
+  }
+
   function calculateEstimate(estimate, master) {
     const options = estimate.options || {};
-    const lines = (estimate.lines || []).map((line) => calculateItem(line, master, options));
+    const lines = calculateSurveyLines(estimate.lines || [], master, options);
     const sum = (field) => lines.reduce((total, line) => total + number(line[field]), 0);
     const directLabor = sum("labor");
     const machine = sum("machine");
@@ -316,6 +391,7 @@
     overheadRate,
     electronicDeliverableCost,
     travelCost,
+    pointCloudIssue,
     calculateItem,
     calculateEstimate,
   };

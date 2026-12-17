@@ -14,7 +14,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/web-sekisan-32.png?v=20260825-2">
   <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/web-sekisan-180.png?v=20260825-2">
   <link rel="manifest" href="site.webmanifest?v=20260825-2">
-  <link rel="stylesheet" href="styles.css?v=20261217-1">
+  <link rel="stylesheet" href="styles.css?v=20261217-2">
 </head>
 <body data-business-scope="design">
   <header class="app-header">
@@ -107,6 +107,7 @@
                 <p class="section-kicker">WORK ITEM</p>
                 <h2 id="surveyWorkItemHeading">測量作業項目を追加</h2>
               </div>
+              <button type="button" class="button" id="openSurveyCatalog" aria-haspopup="dialog">収録項目と原表を見る</button>
             </div>
             <div class="work-keyword-filter">
               <span>キーワードから選ぶ</span>
@@ -236,8 +237,9 @@
             <dialog class="walk-catalog" id="workCatalog" aria-labelledby="workCatalogTitle">
               <div class="card-title-row"><h2 id="workCatalogTitle">収録項目と原表</h2><form method="dialog"><button class="button" type="submit">閉じる</button></form></div>
               <div class="catalog-controls">
+                <label class="field"><span>工種を探す</span><input id="workCatalogQuery" type="search" placeholder="工種名・番号・単位" autocomplete="off"></label>
                 <label class="field"><span>作業区分</span><select id="workCatalogFamily"></select></label>
-                <label class="field"><span>計算方法</span><select id="workCatalogMode"><option value="all">すべて</option><option value="auto">条件・数量で計算</option><option value="manual">原表を確認して手動入力</option><option value="reference">参照用の表</option></select></label>
+                <label class="field"><span>計算方法</span><select id="workCatalogMode"><option value="all">すべて</option><option value="auto">条件・数量で計算</option><option value="manual">補正後の人工を入力</option><option value="reference">参照用の表</option></select></label>
               </div>
               <div class="catalog-list" id="workCatalogList"></div>
             </dialog>
@@ -284,7 +286,7 @@
             <div class="card-title-row"><div><p class="section-kicker">ADDITIONAL COSTS</p><h2>追加費用・条件</h2></div></div>
             <div class="cost-grid consulting-cost-grid">
               <label class="field" data-consulting-scope="design-planning"><span>設計・調査計画の積上直接経費</span><input class="consulting-cost" data-cost="designDirectExpenses" type="number" min="0" step="1"></label>
-              <label class="field" data-consulting-scope="design-planning"><span>調査計画（測量方式）の積上直接経費</span><input class="consulting-cost" data-cost="surveyPlanningDirectExpenses" type="number" min="0" step="1"></label>
+              <label class="field" data-consulting-scope="design-planning"><span>調査計画（測量方式）の積上直接経費</span><input class="consulting-cost" data-cost="surveyPlanningDirectExpenses" type="number" min="0" step="1"><small>水文の材料費・車両費・移動・電子成果品等は必要に応じて別途計上してください。</small></label>
               <label class="field" data-consulting-scope="geology"><span>地質一般：直接調査費（人件費以外）</span><input class="consulting-cost" data-cost="geologyDirectNonLabor" type="number" min="0" step="1"></label>
               <label class="field" data-consulting-scope="geology"><span>地質一般：間接調査費</span><input class="consulting-cost" data-cost="geologyIndirect" type="number" min="0" step="1"></label>
               <label class="field" data-consulting-scope="geology"><span>地質一般：諸経費対象外費用</span><input class="consulting-cost" data-cost="geologyExcluded" type="number" min="0" step="1"></label>
@@ -307,6 +309,7 @@
             </details>
             <div class="option-row consulting-options">
               <label class="field inline-select" data-consulting-scope="design-planning"><span>電子成果品作成費</span><select id="consultingElectronicMode"><option value="none">計上しない</option><option value="detailed">概略・予備・詳細設計</option><option value="other">その他の設計業務</option></select></label>
+              <label class="check" data-consulting-scope="geology"><input id="softGroundElectronic" type="checkbox"><span>軟弱地盤解析の電子成果品作成費を計上（4%・上限40万円）</span></label>
               <label class="check" data-consulting-scope="design-planning"><input id="consultingComputerUseManual" type="checkbox"><span>電子計算機使用料を手動計上済み（自動2%を除く）</span></label>
               <label class="check"><input id="consultingIncludeSurvey" type="checkbox"><span>現在の測量積算を合算</span></label>
               <label class="check"><input id="consultingAdjustBusinessPrice" type="checkbox"><span>経費体系ごとに業務価格を1万円止め（単価契約は外す）</span></label>
@@ -506,7 +509,7 @@
           <p class="section-kicker">MASTER CONTENT</p>
           <h2>収録内容</h2>
           <div class="metric-row">
-            <div><strong id="masterItemCount">134</strong><span>積算項目</span></div>
+            <div><strong id="masterItemCount">—</strong><span>積算項目</span></div>
             <div><strong id="masterRateYear">R8</strong><span>技術者単価年度</span></div>
             <div><strong id="masterWalkYear">R8</strong><span>歩掛年度</span></div>
           </div>
@@ -537,7 +540,7 @@
           <li><strong>諸経費と消費税を計算</strong><span>成果検定費を除く対象額で諸経費率を算定し、業務価格を1万円単位に調整します。</span></li>
         </ol>
         <div class="callout"><strong>PDF・写真から始める場合</strong><br>パソコンで資料を開き、文字を作業項目・単位・数量の欄へドラッグします。項目だけで反映待ちに追加でき、未確定の明細は各業務の画面で入力します。業務名が空欄の場合は、資料から読み取った名称が入ることがあります。</div>
-        <div class="callout"><strong>設計・調査計画・地質の作業を探す</strong><br>「収録項目と原表を見る」で、条件と数量から計算できる作業、原表の確認と職種別の人工入力が必要な作業、参照用の表を区別できます。見積書は「帳票・PDF」で出力対象と税込額を確認してください。</div>
+        <div class="callout"><strong>4業務の工種を探す</strong><br>「収録項目と原表を見る」で、工種名・番号・単位を検索できます。作業区分と計算方法で絞り込み、使う項目を選んでください。単価や人工が必要な場合は、入力欄に根拠も記入します。見積書は「帳票・PDF」で出力対象と税込額を確認してください。</div>
         <div class="callout"><strong>数量の入力桁</strong><br>点・回・箇所・業務・測線・本・枚・日など、数えられる数量は整数だけ入力できます。m・km・m²・km²・ha・m³・t・時間などの連続量は小数第3位までです。項目ごとに数量欄の単位と入力桁を確認してください。</div>
         <div class="callout"><strong>低確度・未照合63ページの扱い</strong><br>年度統合版777ページのうち、国土交通省本省資料との対応が低確度または未照合だった63ページを個別台帳化しました。48ページは計算表なし、15ページは表ありです。63ページすべてを自動計算から除外し、公式改定資料の系統を確認できた表も、表単位の対応検証が終わるまでは選択・補正に使いません。</div>
         <div class="callout"><strong>測量の作業規程上の分類</strong><br>第2編「基準点測量」、第3編「地形測量及び写真測量」、第4編「地形測量及び写真測量（三次元点群測量）」、第5編「応用測量」に分けています。空中写真・航空レーザ・UAV・地上レーザは第3編／第4編、深浅測量は第5編の河川測量内です。「共通」は積算基準の共通費目で、作業規程の測量種別とは別に表示します。</div>
@@ -669,25 +672,26 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="data/prefectures.js?v=20260823-1"></script>
-  <script src="data/national-standard-masters.js?v=20261217-1"></script>
+  <script src="data/national-standard-masters.js?v=20261217-2"></script>
   <script src="data/official-role-prices.js?v=20260822-1"></script>
   <script src="data/official-source-catalog.js?v=20260829-1"></script>
   <script src="data/consulting-master.js?v=20260823-1"></script>
   <script src="data/consulting-work-catalog.js?v=20260824-1"></script>
-  <script src="data/consulting-condition-rules.js?v=20261217-1"></script>
+  <script src="data/consulting-condition-rules.js?v=20261217-2"></script>
   <script src="data/consulting-rule-pack.js?v=20260824-3"></script>
+  <script src="data/geology-market-items.js?v=20261217-2"></script>
   <script src="data/estimation-compliance-catalog.js?v=20260824-2"></script>
-  <script src="data/verified-work-item-expansions.js?v=20261217-1"></script>
-  <script src="data/unit-catalog.js?v=20260824-1"></script>
-  <script src="engine.js?v=20261217-1"></script>
-  <script src="consulting-engine.js?v=20261217-1"></script>
-  <script src="reference-case-engine.js?v=20261217-1"></script>
-  <script src="document-import-engine.js?v=20261217-1"></script>
-  <script src="document-reader.js?v=20261217-1"></script>
-  <script src="app.js?v=20261217-1"></script>
-  <script src="consulting.js?v=20261217-1"></script>
-  <script src="work-catalog.js?v=20261217-1"></script>
-  <script src="document-import.js?v=20261217-1"></script>
+  <script src="data/verified-work-item-expansions.js?v=20261217-2"></script>
+  <script src="data/unit-catalog.js?v=20261217-2"></script>
+  <script src="engine.js?v=20261217-2"></script>
+  <script src="consulting-engine.js?v=20261217-2"></script>
+  <script src="reference-case-engine.js?v=20261217-2"></script>
+  <script src="document-import-engine.js?v=20261217-2"></script>
+  <script src="document-reader.js?v=20261217-2"></script>
+  <script src="app.js?v=20261217-2"></script>
+  <script src="consulting.js?v=20261217-2"></script>
+  <script src="work-catalog.js?v=20261217-2"></script>
+  <script src="document-import.js?v=20261217-2"></script>
   <script src="analytics.js?v=20260823-1"></script>
 </body>
 </html>

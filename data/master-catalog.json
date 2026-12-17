@@ -4,35 +4,35 @@
   "masters": [
     {
       "id": "standard-r6-2024",
-      "version": "2024.national-reference.2",
+      "version": "2024.national-reference.3",
       "jurisdictionCode": "mlit",
       "jurisdictionName": "国土交通省（全国標準）",
       "fiscalYear": 2024,
       "verificationStatus": "standard-reference",
       "path": "data/master-standard-r6.json",
-      "sha256": "5b11005e764a8a14e8d218ec7075217ca3430740c661b9d85e7a952f3f25cb30",
+      "sha256": "a9f935518ceb386b00b95e02482db502b92afa7631f54fc799387dd1a7faa141",
       "sources": ["令和6年度 設計業務等標準積算基準書", "令和6年度 設計業務委託等技術者単価"]
     },
     {
       "id": "standard-r7-2025",
-      "version": "2025.national-reference.2",
+      "version": "2025.national-reference.3",
       "jurisdictionCode": "mlit",
       "jurisdictionName": "国土交通省（全国標準）",
       "fiscalYear": 2025,
       "verificationStatus": "standard-reference",
       "path": "data/master-standard-r7.json",
-      "sha256": "a1f3f143cc3b19018106f9e05151b56267b0efff2a1e16633a85d1d79bcf9084",
+      "sha256": "e6dd130455b6e704882d0652470b8f49ff54355fc9389f11210dd2055f730487",
       "sources": ["令和7年度 設計業務等標準積算基準書", "令和7年度 設計業務委託等技術者単価"]
     },
     {
       "id": "standard-r8-2026",
-      "version": "2026.national-reference.2",
+      "version": "2026.national-reference.3",
       "jurisdictionCode": "mlit",
       "jurisdictionName": "国土交通省（全国標準）",
       "fiscalYear": 2026,
       "verificationStatus": "standard-reference",
       "path": "data/master-standard-r8.json",
-      "sha256": "187421190f117a940f07f74b00f2b2bf713610a9abafa7c1b5478909ad363dc5",
+      "sha256": "845ef31c1134aaa3b60dce90a3585542d4e1b09026edbae5b547c6a36ab46f8d",
       "sources": ["令和8年度 設計業務等標準積算基準書", "令和8年度 設計業務委託等技術者単価"]
     }
   ]

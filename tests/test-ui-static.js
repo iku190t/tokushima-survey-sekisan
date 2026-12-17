@@ -199,5 +199,5 @@ console.log("OK: UI static wiring checks passed");
 assert.ok(html.includes('data/unit-catalog.js') && html.indexOf('data/unit-catalog.js') < html.indexOf('engine.js'), "共通単位台帳を全計算エンジンより先に読み込む");
 assert.ok(!html.includes('id="itemCountBadge"') && !app.includes("項目収録`"), "測量を含む4業務の項目件数バッジを表示しない");
 for (const asset of ["app.js", "styles.css", "consulting.js", "consulting-engine.js", "engine.js", "document-reader.js", "document-import-engine.js", "document-import.js", "national-standard-masters.js", "verified-work-item-expansions.js", "consulting-condition-rules.js", "work-catalog.js"]) {
-  assert.ok(html.includes(asset + "?v=20261217-1"), asset + " の配信バージョン");
+  assert.ok(html.includes(asset + "?v=20261217-2"), asset + " の配信バージョン");
 }

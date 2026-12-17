@@ -28,6 +28,7 @@
     { id: "断面", label: "断面", quantityLabel: "断面数", kind: "integer", decimals: 0 },
     { id: "本", label: "本", quantityLabel: "本数", kind: "integer", decimals: 0 },
     { id: "枚", label: "枚", quantityLabel: "枚数", kind: "integer", decimals: 0 },
+    { id: "月", label: "月", quantityLabel: "対象月数", kind: "integer", decimals: 0, aliases: ["か月", "箇月", "ヶ月"] },
     { id: "日", label: "日", quantityLabel: "日数", kind: "integer", decimals: 0 },
     { id: "橋", label: "橋", quantityLabel: "橋数", kind: "integer", decimals: 0 },
     { id: "基", label: "基", quantityLabel: "基数", kind: "integer", decimals: 0 },

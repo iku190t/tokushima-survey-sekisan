@@ -42,13 +42,16 @@ const root = path.resolve(__dirname, "..");
       ["路線測量 横断測量", "km", "5.5"]
     ];
     await page.addInitScript((cells) => {
-      const lines = cells.map((row, i) => ({ text: row.join(" "), words: row.map((text, n) => ({
-        text, bbox: { x0: n * 225 + 20, x1: n * 225 + 170, y0: i * 42 + 5, y1: i * 42 + 28 }
-      })) }));
-      window.Tesseract = { createWorker: async () => ({
-        recognize: async () => ({ data: { text: lines.map((x) => x.text).join("\n"), blocks: [{ paragraphs: [{ lines }] }] } }),
-        terminate: async () => {}
-      }) };
+      window.testOcrRows = cells;
+      window.Tesseract = { createWorker: async () => {
+        const lines = window.testOcrRows.map((row, i) => ({ text: row.join(" "), words: row.map((text, n) => ({
+          text, bbox: { x0: n * 225 + 20, x1: n * 225 + 170, y0: i * 42 + 5, y1: i * 42 + 28 }
+        })) }));
+        return {
+          recognize: async () => ({ data: { text: lines.map((x) => x.text).join("\n"), blocks: [{ paragraphs: [{ lines }] }] } }),
+          terminate: async () => {}
+        };
+      } };
     }, rows);
     await page.goto("http://localhost/");
     const loc = (id) => page.locator("#" + id);
@@ -66,6 +69,69 @@ const root = path.resolve(__dirname, "..");
       return canvas.toDataURL().split(",")[1];
     });
     const file = { name: "test.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") };
+    const manualSamples = [];
+    const mismatches = [];
+    for (const year of [2024, 2025, 2026]) {
+      await go("estimate");
+      await loc("fiscalYearSelect").selectOption("standard-r" + (year - 2018) + "-" + year);
+      for (const kind of ["design", "planning", "geology"]) {
+        const check = await page.evaluate(({ kind, year }) => {
+          const el = (id) => document.getElementById(id);
+          const change = (id, value) => {
+            el(id).value = value;
+            el(id).dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          const packs = window.CONSULTING_RULE_PACK;
+          const allowed = window.CONSULTING_WORK_CATALOG.serviceIdsByScope[kind];
+          const expected = [], manual = [], market = [];
+          for (const rule of packs.rules) {
+            if (!allowed.includes(rule.serviceType) || Number(rule.fiscalYear) !== year) continue;
+            const family = packs.families.find((f) => f.serviceType === rule.serviceType && f.fiscalYear === year && f.familyCode === rule.familyCode);
+            const condition = window.ConsultingEngine.findConditionRule(rule, window.CONSULTING_CONDITION_RULES, year);
+            const coverage = window.ConsultingEngine.classifyPresetCoverage(rule, condition, family);
+            if (coverage.status === "reference-only" || coverage.status === "unavailable") continue;
+            expected.push(rule.id);
+            const sample = { label: rule.label, id: rule.id, kind, service: rule.serviceType };
+            if (coverage.status === "incomplete-rule") manual.push(sample);
+            if (coverage.status === "market-rate-input") market.push(sample);
+          }
+          const collect = (group, work) => {
+            const ids = [];
+            for (const option of [...el(group).options]) {
+              change(group, option.value);
+              ids.push(...[...el(work).options].map((x) => x.value).filter(Boolean));
+            }
+            return ids.sort();
+          };
+          document.querySelector('.view-tab[data-business-scope="' + kind + '"]').click();
+          document.querySelector('[data-consulting-keyword="all"]').click();
+          const regular = collect("consultingRuleGroup", "consultingPreset");
+          change("pdfManualKind", kind);
+          document.querySelector('[data-pdf-manual-keyword="all"]').click();
+          const pdf = collect("pdfManualConsultingRuleGroup", "pdfManualConsultingTaskTemplate");
+          const keywords = [...document.querySelectorAll("[data-pdf-manual-keyword]")]
+            .map((button) => button.dataset.pdfManualKeyword).filter((id) => id !== "all");
+          const grouped = keywords.flatMap((id) => {
+            document.querySelector('[data-pdf-manual-keyword="' + id + '"]').click();
+            return collect("pdfManualConsultingRuleGroup", "pdfManualConsultingTaskTemplate");
+          });
+          document.querySelector('[data-pdf-manual-keyword="all"]').click();
+          const samples = [];
+          for (const service of allowed) {
+            const example = manual.find((item) => item.service === service);
+            if (example) samples.push({ ...example, input: "人工入力" });
+          }
+          if (market.length) samples.push({ ...market[0], input: "市場単価" });
+          return { regular, pdf, grouped: [...new Set(grouped)].sort(), expected: expected.sort(), samples };
+        }, { year, kind });
+        assert.deepEqual(check.pdf, check.expected, year + "/" + kind + " PDF selectable tasks");
+        assert.deepEqual(check.grouped, check.expected, year + "/" + kind + " PDF grouped tasks");
+        if (check.pdf.join("|") !== check.regular.join("|")) mismatches.push(year + "/" + kind);
+        if (year === 2026) manualSamples.push(...check.samples);
+        console.log(year + "/" + kind + " PDF " + check.pdf.length + " estimate " + check.regular.length + " selectable tasks");
+      }
+    }
+    await loc("pdfManualKind").selectOption("survey", { force: true });
     await go("import");
     await loc("documentFileInput").setInputFiles(file);
     await cell(1).waitFor();
@@ -144,6 +210,49 @@ const root = path.resolve(__dirname, "..");
     await loc("newEstimateButton").click();
     assert.equal(await page.locator(".pdf-line-hotspot").count(), 0);
     await go("import");
+    assert.ok(manualSamples.some((sample) => sample.input === "市場単価"));
+    assert.ok(manualSamples.some((sample) => sample.input === "人工入力"));
+    await page.evaluate((samples) => { window.testOcrRows = samples.map((sample) => [sample.label]); }, manualSamples);
+    await loc("documentFileInput").setInputFiles(file);
+    for (const [i, sample] of manualSamples.entries()) {
+      await loc("pdfManualKind").selectOption(sample.kind);
+      await drag(i, "consulting-task");
+      if (await loc("pdfCandidateChoiceDialog").isVisible()) {
+        const labels = await loc("pdfCandidateChoiceList").locator("button").allInnerTexts();
+        assert.equal(new Set(labels).size, labels.length, "same name and unit must still identify a unique task");
+        await page.locator('[data-pdf-candidate-choice="' + sample.id + '"]').click();
+      }
+      assert.equal(await input("pdfManualConsultingTaskTemplate"), sample.id);
+      assert.match(await loc("pdfManualConsultingFields").innerText(), new RegExp(sample.input));
+      await add();
+      await drag(i, "consulting-task");
+      assert.equal(await input("pdfManualConsultingTaskTemplate"), sample.id, "edit must retain the exact manual or market-rate task");
+      await add();
+    }
+    assert.equal(await count(), manualSamples.length + "件");
+    await apply();
+    assert.equal(await count(), "0件");
+    const pending = await page.evaluate(() => window.EzSekisanApp.getEstimate().consulting.lines.map((line) =>
+      [line.serviceType, line.referenceRuleId, line.inputPending, line.days, line.amount ?? null]));
+    assert.deepEqual(pending, manualSamples.map((s) => [s.service, s.id, true, null, null]));
+    const lineIds = await page.evaluate(() => window.EzSekisanApp.getEstimate().consulting.lines.map((line) => line.id));
+    for (const [i, sample] of manualSamples.entries()) {
+      await page.locator('.view-tab[data-business-scope="' + sample.kind + '"]').click();
+      const button = page.locator('[data-consulting-line="' + lineIds[i] + '"] .complete-consulting-preset');
+      assert.equal(await button.innerText(), sample.input === "人工入力" ? "人工・根拠を入力" : "数量・単価を入力");
+      await button.click();
+      assert.equal(await input("consultingPreset"), sample.id);
+      if (sample.input === "人工入力") {
+        assert.ok(await page.locator(".manual-walk-days").count() > 0);
+        assert.equal(await input("manualWalkBasis"), "");
+      } else {
+        assert.equal(await input("consultingMarketUnitPrice"), "");
+        assert.equal(await input("consultingMarketSource"), "");
+      }
+    }
+    await loc("newEstimateButton").click();
+    await page.evaluate((cells) => { window.testOcrRows = cells; }, rows);
+    await go("import");
     await loc("documentFileInput").setInputFiles(path.join(root, "media/intro-assets/web-sekisan-demo.pdf"));
     await cell(0).waitFor();
     assert.ok(await page.locator(".pdf-click-page").count() > 0);
@@ -158,6 +267,7 @@ const root = path.resolve(__dirname, "..");
     assert.match(await page.locator(".pdf-click-page header").first().innerText(), /PDF文字抽出/);
     assert.match(await page.locator(".pdf-click-page header").last().innerText(), /OCR/);
     assert.match(await cell(0).getAttribute("title"), /100m/);
+    assert.deepEqual(mismatches, [], "PDF and estimate must offer exactly the same task IDs");
     assert.deepEqual(errors, []);
     console.log("OK: 4 services, photo preview, drops, scale, duplicate rows, yearly hold, partial import, reset, PDF text, scanned pages");
   } finally {

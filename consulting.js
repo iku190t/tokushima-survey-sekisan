@@ -15,9 +15,18 @@
   if (!app || !master || !engine || !pricesByYear) return;
 
   // PDF取込と同じ候補を使う。表番号だけの表記や抽出時に重複した見出しを公式の工法名に直す。
+  for (const family of rulePack.families) {
+    if (family.serviceType === "planning" && family.familyCode === "2-6") family.title = "洪水痕跡調査";
+    if (family.serviceType === "planning" && family.familyCode === "3-1") family.title = "河川空間利用実態調査";
+    if (family.serviceType === "planning" && family.familyCode === "5-4") family.title = "水文資料整理業務積算基準（案）";
+  }
+  rulePack.rules.push(...(conditionRules.additionalPresets?.(rulePack.rules) || []));
   rulePack.rules = rulePack.rules.map((preset) => {
     const rule = engine.findConditionRule(preset, conditionRules, preset.fiscalYear);
-    const label = rule?.displayName || preset.label.replace(/\(\)/g, "");
+    if (rule?.presetOverrides) preset = { ...preset, ...rule.presetOverrides };
+    const label = (rule?.displayName || preset.label).replace(/\(\)/g, "")
+      .replace(/(関係機関(?:打合せ協議|協議資料作成)) 成果物納入時$/, "$1")
+      .replace(/(\S{2,})\s+\1$/, "$1").trim();
     return label === preset.label ? preset : { ...preset, originalLabel: preset.label, label };
   });
   // 第3編 第1章 第2節は原表パック外の規定。確認済みの年度別歩掛を通常入力・PDFの共通候補にする。
@@ -155,7 +164,7 @@
     $("consultingAddHeading").textContent = `${label.replace(/業務$/, "")}作業項目を追加`;
     $("consultingDetailHeading").textContent = `${label}の積算内訳`;
     $("consultingSummaryHeading").textContent = `${label}の積算結果`;
-    $("consultingEmptyText").textContent = `${label}の業務種類と数量を選ぶと、標準歩掛から職種別人工を算出します。`;
+    $("consultingEmptyText").textContent = `上の「${label.replace(/業務$/, "")}作業項目を追加」で工種を選んでください。`;
   }
 
   function state() {
@@ -166,7 +175,7 @@
     estimate.consulting.lines = Array.isArray(estimate.consulting.lines) ? estimate.consulting.lines : [];
     estimate.consulting.additionalCosts = Array.isArray(estimate.consulting.additionalCosts) ? estimate.consulting.additionalCosts : [];
     estimate.consulting.costs = Object.assign({ designDirectExpenses: 0, surveyPlanningDirectExpenses: 0, geologyDirectNonLabor: 0, geologyIndirect: 0, geologyExcluded: 0 }, estimate.consulting.costs || {});
-    estimate.consulting.options = Object.assign({ includeSurvey: false, electronicMode: "none", adjustBusinessPrice: true, taxRate: 0.1 }, estimate.consulting.options || {});
+    estimate.consulting.options = Object.assign({ includeSurvey: false, electronicMode: "none", softGroundElectronic: true, adjustBusinessPrice: true, taxRate: 0.1 }, estimate.consulting.options || {});
     if (!master.supportedYears.includes(Number(estimate.consulting.fiscalYear))) estimate.consulting.fiscalYear = master.supportedYears[0];
     return estimate.consulting;
   }
@@ -281,11 +290,12 @@
       if (!scopedServices().some((entry) => entry.id === preset.serviceType)) return false;
       if (preset.fiscalYear && Number(preset.fiscalYear) !== year) return false;
       const conditionRule = engine.findConditionRule(preset, conditionRules, year);
-      return engine.classifyPresetCoverage(preset, conditionRule, familyForPreset(preset)).canCalculate;
+      const coverage = engine.classifyPresetCoverage(preset, conditionRule, familyForPreset(preset));
+      return coverage.canCalculate || coverage.status === "incomplete-rule";
     });
     renderConsultingKeywords(scopedPresets);
     const candidates = scopedPresets.filter((preset) => presetMatchesKeyword(preset));
-    const previousGroup = $("consultingRuleGroup").value || workflowState().groups?.[activeConsultingScope] || "";
+    const previousGroup = workflowState().groups?.[activeConsultingScope] || "";
     const groups = [...new Map(candidates.map((preset) => {
       const group = presetGroup(preset);
       return [group.id, group];
@@ -299,7 +309,14 @@
     const previousPreset = $("consultingPreset").value;
     visiblePresets = candidates.filter((preset) => presetGroup(preset).id === selectedGroup);
     $("consultingPreset").innerHTML = visiblePresets.length
-      ? visiblePresets.map((preset) => `<option value="${h(preset.id)}">${h(preset.label)}｜${h(preset.standardUnit || "1業務当り")}</option>`).join("")
+      ? visiblePresets.map((preset) => {
+          const rule = engine.findConditionRule(preset, conditionRules, year);
+          const coverage = engine.classifyPresetCoverage(preset, rule, familyForPreset(preset));
+          const mode = !coverage.canCalculate ? "manual" : coverage.status === "market-rate-input" ? "market" : "auto";
+          const qualifier = preset.familyCode === "3-4" && activeConsultingScope === "geology" ? (preset.serviceType === "geologyGeneral" ? "地質一般 " : "地質解析 ") : "";
+          const prefix = mode === "manual" ? "【人工入力】" : mode === "market" ? "【市場単価】" : "";
+          return `<option value="${h(preset.id)}" data-mode="${mode}">${prefix}${qualifier}${h(preset.label)}｜${h(preset.standardUnit || "1業務当り")}</option>`;
+        }).join("")
       : '<option value="">この業務区分の全国標準参考歩掛は未収録</option>';
     if (visiblePresets.some((preset) => preset.id === previousPreset)) $("consultingPreset").value = previousPreset;
     $("consultingPresetStatus").textContent = visiblePresets.length
@@ -316,7 +333,8 @@
   function sourceLink(source, label = "国交省資料") {
     if (!source?.url) return "";
     const page = source.page ? ` p.${source.page}` : "";
-    return `<a href="${h(source.url)}" target="_blank" rel="noopener noreferrer">${h(label)}${h(page)}</a>`;
+    const url = source.page ? source.url.split("#")[0] + "#page=" + source.page : source.url;
+    return `<a href="${h(url)}" target="_blank" rel="noopener noreferrer">${h(label)}${h(page)}</a>`;
   }
 
   function conditionText(standard) {
@@ -332,8 +350,8 @@
       ["積算年度", standard?.fiscalYear ? `令和${Number(standard.fiscalYear) - 2018}年度` : `令和${Number(state().fiscalYear) - 2018}年度`],
       ["標準単位", standard?.standardUnit || fallback],
       ["数量・換算", standard?.quantitySummary || fallback],
-      ["適用条件・補正", conditionText(standard) || "追加補正なし"],
-      ...(sourceLine?.includesComputerUse ? [["電子計算機使用料", state().options.computerUseManual ? "手動計上" : "対象人件費の2%を直接経費へ計上"]] : []),
+      ["適用条件・補正", standard?.manualLabor ? "人工に反映済み（手動）" : conditionText(standard) || "追加補正なし"],
+      ...(sourceLine?.includesComputerUse ? [["電子計算機使用料", state().options.computerUseManual ? "手動計上" : sourceLine.computerUseDays != null ? "基本構造物の補正前人件費の2%" : "対象人件費の2%を直接経費へ計上"]] : []),
       ["計算方法", standard?.coverageLabel || (sourceLine?.lineType === "amount" ? "市場単価×数量×補正" : "根拠付き手動調整")]
     ];
     const sourceHtml = source
@@ -415,15 +433,16 @@
     const conditionRule = engine.findConditionRule(preset, conditionRules, state().fiscalYear);
     const family = familyForPreset(preset);
     const coverage = engine.classifyPresetCoverage(preset, conditionRule, family);
+    if (coverage.status === "incomplete-rule") { renderManualWalk(preset); return; }
     $("consultingPresetBasis").classList.add(coverage.canCalculate ? "verified" : "blocked");
     const choosingMarket = event?.target?.id === "consultingPricingMode" && event.target.value === "market";
     const useMarket = preset.serviceType === "geologyGeneral" && (!conditionRule?.allowMarketQuote || choosingMarket);
     const geologyWarning = useMarket
-      ? "<small>見積・刊行物の採用単価と数量で計算します。標準人工と測線延長補正は加算しません。</small>"
+      ? (preset.marketOnly ? "" : "<small>見積・刊行物の採用単価と数量で計算します。標準人工と測線延長補正は加算しません。</small>")
       : "";
     const source = preset.source || {};
-    const roleText = useMarket ? "市場単価方式" : presetRoleSummary(preset);
-    $("consultingPresetBasis").innerHTML = `<strong>${h(preset.label)}</strong><span>標準単位：${h(preset.standardUnit || "標準表1式")}／経費体系：${h(preset.costSystem === "survey" ? "測量" : preset.costSystem === "geology" ? "地質一般" : "設計等")}</span><small>${sourceLink(source, `国交省対応ページ（照合${source.confidence === "high" ? "高" : "中"}）`)}</small><small>収録：${h(roleText)}</small>${geologyWarning}`;
+    const roleText = useMarket ? (preset.indirectMarket ? "間接調査費へ計上" : "市場単価方式") : presetRoleSummary(preset);
+    $("consultingPresetBasis").innerHTML = `<strong>${h(preset.label)}</strong><span>標準単位：${h(preset.standardUnit || "標準表1式")}／経費体系：${h(preset.costSystem === "survey" ? "測量" : preset.costSystem === "geology" ? "地質一般" : "設計等")}　${sourceLink(source, "国交省の原表")}</span><small>${h(roleText)}</small>${geologyWarning}`;
     if (conditionRule?.allowMarketQuote) {
       $("consultingPresetBasis").insertAdjacentHTML("beforeend", `<label class="field"><span>計算方法</span><select id="consultingPricingMode"><option value="labor">標準歩掛・測線延長補正</option><option value="market"${useMarket ? " selected" : ""}>見積・市場単価を使用</option></select></label>`);
       document.querySelector("#consultingPricingMode").addEventListener("change", renderPresetRule);
@@ -432,26 +451,33 @@
     $("consultingQuantityFields").innerHTML = useMarket
       ? `<label class="field consulting-market-unit-field"><span>積算単位</span><select id="consultingMarketUnit"><option value="">選択してください</option>${marketUnits.map((unit) => `<option value="${h(unit.value)}">${h(unit.label)}</option>`).join("")}</select></label><label class="field"><span id="consultingMarketQuantityLabel">積算数量（単位を選択）</span><input id="consultingMarketQuantity" type="number" inputmode="decimal" aria-description="積算単位を選択してください" placeholder="未入力" disabled></label>`
       : quantityRule.dimensions.map((dimension) => `<label class="field"><span>積算数量（${h(dimension.unit)}）</span><input class="consulting-rule-quantity" aria-label="積算数量（${h(dimension.unit)}）" aria-description="${h(dimension.label)}。標準 ${h(dimension.baseQuantity.toLocaleString("ja-JP"))} ${h(dimension.unit)}当り。${h(dimension.integer ? "整数のみ" : `小数第${dimension.decimals}位まで`)}" data-quantity-key="${h(dimension.key)}" data-quantity-unit="${h(dimension.unit)}" data-quantity-decimals="${h(dimension.decimals)}" type="number" min="${h(dimension.min)}" step="${h(dimension.step)}" inputmode="${dimension.integer ? "numeric" : "decimal"}" placeholder="未入力"${coverage.canCalculate ? "" : " disabled"}></label>`).join("");
-    const curated = conditionRule && !useMarket ? `<fieldset><legend>${h(conditionRule.title)}</legend>${(conditionRule.inputs || []).map((input) => input.type === "number-limit"
-      ? `<label class="field"><span>${h(input.label)}（${h(input.limit)}${h(input.unit)}以下）</span><input class="consulting-rule-condition" type="number" step="any" min="0" max="${h(input.limit)}" placeholder="未入力" inputmode="decimal" data-condition-id="${h(input.id)}"></label>`
+    if (preset.marketUnit) {
+      const select = $("consultingMarketUnit");
+      select.value = preset.marketUnit;
+      select.disabled = true;
+      select.parentElement.hidden = true;
+      select.dispatchEvent(new Event("change", {bubbles:true}));
+    }
+    const curated = conditionRule && (!useMarket || preset.marketOnly) ? `<fieldset><legend>${h(conditionRule.title)}</legend>${(conditionRule.inputs || []).map((input) => input.type === "number-limit"
+      ? `<label class="field"><span>${h(input.label)}（${input.min ? h(input.min) + "～" : ""}${h(input.limit)}${h(input.unit)}${input.exclusive ? "未満" : "以下"}）</span><input class="consulting-rule-condition" type="number" step="any" min="${h(input.min || 0)}" max="${h(input.limit)}" placeholder="未入力" inputmode="decimal" data-condition-id="${h(input.id)}"></label>`
       : input.type === "select-rate"
-      ? `<label class="field"><span>${h(input.label)}</span><select class="consulting-rule-condition" data-condition-id="${h(input.id)}"><option value="">選択してください</option>${(input.options || []).map((option) => `<option value="${h(option.value)}" data-condition-label="${h(option.label)}">${h(option.label)}（${option.rate >= 0 ? "+" : ""}${h(engine.roundHalfUp(option.rate * 100, 2))}%）</option>`).join("")}</select>${input.help ? `<small>${h(input.help)}</small>` : ""}</label>`
-      : `<label class="check consulting-rate-check"><input class="consulting-rule-condition" data-condition-id="${h(input.id)}" type="checkbox"><span>${h(input.label)}（${input.rate >= 0 ? "+" : ""}${h(input.rate * 100)}%）${input.help ? `<small>${h(input.help)}</small>` : ""}</span></label>`).join("")}<p class="condition-calculation-note">${h(conditionRule.calculationNote)}</p><p id="consultingConditionSummary" class="quantity-standard">必須条件を選択すると補正率を表示します。</p><ul class="condition-source-list">${(conditionRule.sources || []).map((entry) => `<li><a href="${h(entry.url)}" target="_blank" rel="noopener noreferrer">${h(entry.label)} p.${h(entry.pages.join("・"))}</a></li>`).join("")}</ul></fieldset>` : "";
+      ? `<label class="field"><span>${h(input.label)}</span><select class="consulting-rule-condition" data-condition-id="${h(input.id)}"><option value="">選択してください</option>${(input.options || []).map((option) => `<option value="${h(option.value)}" data-condition-label="${h(option.label)}">${h(option.label)}${!input.options.some(o=>o.rate) ? "" : `（${option.rate >= 0 ? "+" : ""}${h(engine.roundHalfUp(option.rate * 100, 2))}%）`}</option>`).join("")}</select>${input.help ? `<small>${h(input.help)}</small>` : ""}</label>`
+      : `<label class="check consulting-rate-check"><input class="consulting-rule-condition" data-condition-id="${h(input.id)}" type="checkbox"><span>${h(input.label)}（${input.rate >= 0 ? "+" : ""}${h(input.rate * 100)}%）${input.help ? `<small>${h(input.help)}</small>` : ""}</span></label>`).join("")}<p class="condition-calculation-note">${h(conditionRule.calculationNote)}</p><p id="consultingConditionSummary" class="quantity-standard">必須条件を選択すると補正率を表示します。</p><details class="rule-source-details"><summary>適用条件の根拠資料</summary><ul class="condition-source-list">${(conditionRule.sources || []).map((entry) => `<li>${h(entry.label)}　${entry.pages.map(page => sourceLink({url:entry.url,page},"")).join(" ・ ")}</li>`).join("")}</ul></details></fieldset>` : "";
     const familyTrusted = Boolean(family?.sources?.length) && family.sources.every((entry) => ["high", "medium"].includes(entry.confidence));
     const adjustments = conditionRule ? "" : (family?.adjustments || []).map((item, index) => `<label class="check consulting-rate-check"><input class="consulting-family-adjustment" data-adjustment-index="${index}" data-adjustment-type="${h(item.type)}" data-adjustment-value="${h(item.rate ?? item.factor ?? 0)}" data-condition-label="${h(item.text)}" type="checkbox"${familyTrusted ? "" : " disabled"}><span>${h(item.text)}（${item.type === "factor-sentence" ? `${item.factor}倍` : `${item.rate >= 0 ? "+" : ""}${engine.roundHalfUp(item.rate * 100, 2)}%`}）${familyTrusted ? "" : "／参照専用"}</span></label>`).join("");
     const parameterTables = conditionRule ? "" : (family?.parameterTables || []).map(renderParameterTable).join("");
     const formula = useMarket ? null : conditionRule?.quantityFormula;
     const quantityNote = formula?.upperExclusive
       ? `単独区間ごとに入力してください。${formula.upperExclusive}km未満は ${formula.label}、${formula.upperExclusive}km以上は延長に比例します。`
-      : formula ? `測線延長補正　${formula.label}` : conditionRule && preset.familyCode === "2-2" ? "この項目・年度では設計延長に比例します。" : "";
+      : formula ? `${formula.name || "測線延長"}補正　${formula.label}` : conditionRule && preset.familyCode === "2-2" ? "この項目・年度では設計延長に比例します。" : "";
     if (quantityNote) $("consultingPresetBasis").insertAdjacentHTML("beforeend", `<small>${h(quantityNote)}</small>`);
     if (engine.includesComputerUse(preset)) $("consultingPresetBasis").insertAdjacentHTML("beforeend", `<small>電子計算機使用料は対象の直接人件費の2%です。「手動計上済み」を選択した場合は自動計上しません。</small>`);
     const formulas = !conditionRule && (family?.formulas || []).length ? `<details class="consulting-formula-list"><summary>基準書の補正式・数量式</summary><ol>${family.formulas.map((formula) => `<li>${h(formula)}</li>`).join("")}</ol>${familyTrusted ? renderFormulaCalculator(family.formulas) : '<p class="limit-warning">低確度・未対応ページを含むため式は参照専用です。</p>'}</details>` : "";
-    const notes = [...(family?.applicability || []), ...(family?.notes || [])];
+    const notes = [...(family?.applicability || []), ...(family?.notes || [])].filter(note=>typeof note==="string" && note.trim());
     const applicability = notes.length ? `<details class="consulting-applicability"><summary>適用範囲・注記（${notes.length}件）</summary><ol>${notes.map((note) => `<li>${h(note)}</li>`).join("")}</ol></details>` : "";
     const selectedParameter = parameterTables ? `<div id="consultingSelectedParameter" class="selected-parameter">条件表の該当値をクリックしてください。複数の増減率は加算し、補正係数は乗算します。</div>` : "";
-    const market = useMarket ? `<fieldset class="consulting-market-fields"><legend>市場単価による積算</legend><label class="field"><span>市場単価（円／選択単位）</span><input id="consultingMarketUnitPrice" type="number" min="1" step="1" inputmode="numeric" placeholder="見積・刊行物の採用単価"></label><label class="field span-2"><span>単価根拠（必須）</span><input id="consultingMarketSource" type="text" placeholder="例：物価資料2026年8月号 p.00／見積書A-01 2026-08-20"></label><small>市場単価は公開基準から推定せず、発注者指定資料・刊行物・見積の名称、年月、ページ又は見積番号を保存します。</small></fieldset>` : "";
-    $("consultingConditionFields").innerHTML = `${curated}<fieldset><legend>国交省基準の適用条件・原文</legend>${useMarket ? "" : conditionRule ? "<p>上の構造化済み条件を計算に使用します。重複する原文条件は二重加算しません。</p>" : adjustments || "<p>自動抽出された定率加減条件はありません。</p>"}${parameterTables}${selectedParameter}${formulas}${applicability}${market}</fieldset>`;
+    const market = useMarket ? `<fieldset class="consulting-market-fields"><legend>${preset.indirectMarket ? "間接調査費" : "市場単価による積算"}</legend><label class="field"><span>${preset.marketUnit ? "採用単価（円／" + h(preset.marketUnit) + "）" : "市場単価（円／選択単位）"}</span><input id="consultingMarketUnitPrice" type="number" min="1" step="1" inputmode="numeric" placeholder="見積・刊行物の採用単価"></label><label class="field span-2"><span>単価根拠（必須）</span><input id="consultingMarketSource" type="text" placeholder="資料名・掲載ページや見積番号"></label><small>資料名・年月・ページまたは見積番号を記入してください。</small></fieldset>` : "";
+    $("consultingConditionFields").innerHTML = `${curated}${market}${conditionRule ? (preset.marketOnly ? "" : applicability) : `<fieldset><legend>国交省基準の適用条件・原文</legend>${useMarket ? "" : adjustments}${parameterTables}${selectedParameter}${formulas}${applicability}</fieldset>`}`;
     applyInheritedConditions(conditionRule);
     $("addConsultingPresetButton").textContent = "追加";
     if (editingPresetLineId) showEditingStatus();
@@ -505,14 +531,62 @@
     app.saveDraft();
   }
 
+  function manualEntries(preset) {
+    return Object.keys(preset.roles || {}).filter(role => Number(preset.roles[role]) > 0).map(role => ({
+      role, name: roleDefinition(preset.serviceType, role)?.name || role, price: rolePrices()[role] || 0
+    }));
+  }
+
+  function manualValidation(preset) {
+    const fields = manualEntries(preset);
+    const entries = [];
+    for (const entry of fields) {
+      const input = $("walkDays-" + entry.role);
+      if (!input || input.validity.badInput || input.validity.stepMismatch || input.value < 0 ||
+          !Number.isSafeInteger(Math.floor(Number(input.value) * entry.price))) {
+        return {valid:false, reason:entry.name + "の人工は0以上、小数第3位までで入力してください。", focusSelector:"#walkDays-" + entry.role};
+      }
+      if (Number(input.value) > 0) {
+        if (!entry.price) return {valid:false, reason:entry.name + "の単価を確認してください。", focusSelector:"#walkDays-" + entry.role};
+        entries.push({role:entry.role,days:engine.normalizeDays(input.value)});
+      }
+    }
+    if (!entries.length) return {valid:false,reason:"対象職種の補正後の人工を入力してください。",focusSelector:fields.length ? "#walkDays-" + fields[0].role : "#consultingPreset"};
+    const basis = $("manualWalkBasis")?.value.trim();
+    if (!basis) return {valid:false,reason:"数量と、人工を算出した根拠を入力してください。",focusSelector:"#manualWalkBasis"};
+    return {valid:true, entries, basis, reason:"入力した人工と年度単価で直接人件費を計算します。"};
+  }
+
+  function renderManualWalk(preset) {
+    const fields = manualEntries(preset);
+    $("consultingPresetBasis").classList.add("reference");
+    $("consultingPresetBasis").innerHTML = `<strong>人工入力　${h(preset.label)}</strong><span>原表で適用条件・補正・控除を確認し、対象職種の合計人工を入力してください。使わない職種は空欄にできます。</span><small>${sourceLink(preset.source,"国交省の原表")}　${h(preset.standardUnit)}</small>`;
+    $("consultingQuantityFields").innerHTML = '<div class="manual-walk-total"><span>直接人件費</span><strong id="manualWalkTotal" aria-live="polite">未入力</strong></div>';
+    const note = engine.findConditionRule(preset, conditionRules, state().fiscalYear)?.calculationNote;
+    if (note) $("consultingPresetBasis").insertAdjacentHTML("beforeend", `<small>${h(note)}</small>`);
+    $("consultingConditionFields").innerHTML = `<fieldset class="manual-walk-fields"><legend>補正後の人工（人日）</legend>${fields.map(entry=>`<label class="field"><span>${h(entry.name)}　${money(entry.price)}／日</span><input class="manual-walk-days" id="walkDays-${h(entry.role)}" data-role="${h(entry.role)}" data-rate="${h(entry.price)}" type="number" min="0" step="0.001" inputmode="decimal" placeholder="未入力"></label>`).join("")}<label class="field manual-basis-field"><span>数量・算出根拠（必須）</span><input id="manualWalkBasis" type="text" maxlength="240" placeholder="対象数量・採用した歩掛・補正など"></label></fieldset>`;
+    $("addConsultingPresetButton").textContent = "追加";
+    updatePresetAddState();
+  }
+
+  function updateManualTotal() {
+    const target = $("manualWalkTotal");
+    if (!target) return;
+    const sum = [...document.querySelectorAll(".manual-walk-days")].reduce((amount,input) =>
+      amount + engine.floorYen(engine.normalizeDays(input.value) * Number(input.dataset.rate)), 0);
+    target.textContent = sum > 0 ? money(sum) : "未入力";
+  }
+
   function presetInputValidation() {
     const preset = visiblePresets.find((entry) => entry.id === $("consultingPreset").value);
     if (!preset) return { valid: false, reason: "作業項目を選択してください。", focusSelector: "#consultingPreset" };
     const conditionRule = engine.findConditionRule(preset, conditionRules, state().fiscalYear);
     const coverage = engine.classifyPresetCoverage(preset, conditionRule, familyForPreset(preset));
+    if (coverage.status === "incomplete-rule") return manualValidation(preset);
     if (!coverage.canCalculate) return { valid: false, reason: coverage.note, focusSelector: "#consultingPreset" };
     if (marketPricing(preset, conditionRule)) {
       const marketUnit = String(document.querySelector("#consultingMarketUnit")?.value || "").trim();
+      if (preset.marketUnit && marketUnit !== preset.marketUnit) return {valid:false,reason:"規格の積算単位を確認してください。",focusSelector:"#consultingPreset"};
       if (!marketUnit) return { valid: false, reason: "積算単位を選択してください。", focusSelector: "#consultingMarketUnit" };
       const marketValidation = engine.validateDomainValue(document.querySelector("#consultingMarketQuantity")?.value, marketUnit);
       if (!marketValidation.valid) return { valid: false, reason: marketValidation.reason || "積算数量を入力してください。", focusSelector: "#consultingMarketQuantity" };
@@ -536,14 +610,23 @@
       const target = [...document.querySelectorAll(".consulting-rule-condition")].find((input) => input.dataset.conditionId === correction.inputId);
       return { valid: false, reason: correction.reason, focusSelector: target ? `.consulting-rule-condition[data-condition-id="${CSS.escape(target.dataset.conditionId)}"]` : "#consultingConditionFields" };
     }
+    if (marketPricing(preset,conditionRule)) {
+      const quantity = Number($("consultingMarketQuantity").value);
+      const price = Number($("consultingMarketUnitPrice").value);
+      const amount = engine.floorYen(quantity * engine.floorYen(price * correction.factor));
+      if (!Number.isSafeInteger(amount) || amount <= 0) return {valid:false,reason:"金額が1円以上で扱える範囲か確認してください。",focusSelector:"#consultingMarketQuantity"};
+      return {valid:true,reason:"明細金額 " + money(amount) + "　単価 " + money(price) + " × " + correction.factor + "倍 → " + money(engine.floorYen(price * correction.factor)) + " × " + quantity + $("consultingMarketUnit").value};
+    }
     const formulaModel = document.querySelector("#consultingFormulaModel");
     if (formulaModel?.value && !document.querySelector("#consultingFormulaResult")?.dataset.factor) return { valid: false, reason: "補正式の変数を入力してください。", focusSelector: "#consultingFormulaVariable" };
     return { valid: true, reason: "必要な数量・条件が入力済みです。追加できます。" };
   }
 
   function updatePresetAddState() {
+    updateManualTotal();
     const validation = presetInputValidation();
     app.setAddButtonValidationState($("addConsultingPresetButton"), validation);
+    $("consultingPresetStatus").classList.toggle("input-ready",!!validation.valid);
     $("consultingPresetStatus").textContent = editingPresetLineId && validation.valid ? "更新すると、この作業の全職種の内訳に反映します。" : validation.reason;
     return validation;
   }
@@ -577,9 +660,12 @@
       const roleChoices = '<option value="">職種を選択してください</option>' + roles.map((role) => `<option value="${h(role.id)}" ${role.id === line.role ? "selected" : ""}>${h(role.name)}</option>`).join("");
       const imported = line.importSource;
       const standardDraft = Boolean(line.referenceRuleId);
+      const draft = standardDraft && rulePack.rules.find(row=>row.id === line.referenceRuleId && row.serviceType === line.serviceType);
+      const method = draft && engine.classifyPresetCoverage(draft,engine.findConditionRule(draft,conditionRules,draft.fiscalYear),familyForPreset(draft)).status;
+      const required = method === "incomplete-rule" ? "人工・根拠" : method === "market-rate-input" ? "数量・単価" : "数量・条件";
       return `<tr data-consulting-line="${h(line.id)}" class="pending-input-row ${recentlyImportedConsultingLineIds.has(line.id) ? "recently-imported-line" : ""}">
-        <td><strong>${h(line.taskName)}</strong><small>${h(selectedService.name)}${imported ? `／資料取込：${h(imported.fileName || "PDF")} p.${h(imported.page || 1)}（要原文照合）` : ""}</small><span class="pending-input-label">${standardDraft ? "数量・適用条件未入力" : line.role ? "人工未入力" : "職種・人工未入力"}（計算対象外）</span></td>
-        <td>${standardDraft ? `<strong>作業項目のみ取込済み</strong><small>通常入力で数量と必要条件を補ってください。</small><button class="button compact-button complete-consulting-preset" type="button">数量・条件を入力</button>` : `<strong>手動調整項目</strong><small>未入力項目を補うと計算を開始します。</small>`}</td>
+        <td><strong>${h(line.taskName)}</strong><small>${h(selectedService.name)}${imported ? `／資料取込：${h(imported.fileName || "PDF")} p.${h(imported.page || 1)}（要原文照合）` : ""}</small><span class="pending-input-label">${standardDraft ? required + "未入力" : line.role ? "人工未入力" : "職種・人工未入力"}（計算対象外）</span></td>
+        <td>${standardDraft ? `<strong>作業項目のみ取込済み</strong><small>${h(required)}を入力すると計算できます。</small><button class="button compact-button complete-consulting-preset" type="button">${h(required)}を入力</button>` : `<strong>手動調整項目</strong><small>未入力項目を補うと計算を開始します。</small>`}</td>
         <td>${standardDraft ? "—" : `<select class="consulting-line-role" aria-label="職種">${roleChoices}</select>`}</td>
         <td>${standardDraft ? "—" : `<input class="consulting-line-days" type="number" min="0.001" step="0.001" inputmode="decimal" data-decimals="3" value="${h(line.days ?? "")}" placeholder="未入力"><span class="input-unit">人日</span><small>小数第3位まで</small>`}</td>
         <td>—</td><td>—</td><td class="no-print"><button class="icon-button danger-text delete-consulting-line" type="button" aria-label="削除">×</button></td>
@@ -591,10 +677,10 @@
       const source = sourceLine?.verifiedSource;
       const imported = sourceLine?.importSource;
       const standard = sourceLine?.standardWalk;
-      const incomplete = standard && !["verified-rule", "base-walk-verified", "rule-assisted", "market-rate-input"].includes(standard.coverageStatus);
+      const incomplete = standard && !["verified-rule", "base-walk-verified", "rule-assisted", "market-rate-input", "manual-labor"].includes(standard.coverageStatus);
       const basis = standard?.quantitySummary || (imported ? "資料記載の人工（要照合）" : "基準外・手動調整");
       const readonly = standard ? " readonly" : "";
-      const sourceType = standard?.coverageStatus === "verified-rule"
+      const sourceType = standard?.manualLabor ? "人工入力" : standard?.coverageStatus === "verified-rule"
         ? "条件規則反映済み"
         : standard?.coverageStatus === "rule-assisted"
           ? "原表歩掛・選択条件反映済み"
@@ -604,15 +690,15 @@
               ? "職種別歩掛表確認済み"
               : "全国標準参考";
       if (line.lineType === "amount") return `<tr data-consulting-line="${h(line.id)}" class="${recentlyImportedConsultingLineIds.has(line.id) ? "recently-imported-line" : ""}">
-        <td><strong>${h(line.taskName)}</strong><small>${h(line.serviceName)}／市場単価方式${source ? `／出典：${h(source)}` : ""}</small></td>
-        <td><strong>${h(basis)}</strong><small>${h(line.quantity)} ${h(line.unit)} × ${money(line.unitPrice)} × ${h(line.correctionFactor)}倍</small><small>単価根拠：${h(sourceLine?.priceSource || "未記録")}</small>${lineBasisDetails(sourceLine, basis)}</td>
-        <td>市場単価</td><td>${h(line.quantity)} ${h(line.unit)}</td><td>${money(line.unitPrice)}</td><td><strong>${money(line.amount)}</strong></td>
+        <td><strong>${h(line.taskName)}</strong><small>${h(line.serviceName)}／${line.indirectMarket ? "間接調査費" : "市場単価方式"}</small></td>
+        <td><strong>${h(basis)}</strong><small>${money(line.unitPrice)} × ${h(line.correctionFactor)}倍 → ${money(line.correctedUnitPrice)} × ${h(line.quantity)} ${h(line.unit)}</small><small>単価根拠：${h(sourceLine?.priceSource || "未記録")}</small>${lineBasisDetails(sourceLine, basis)}</td>
+        <td>市場単価</td><td>${h(line.quantity)} ${h(line.unit)}</td><td>${money(line.correctedUnitPrice)}</td><td><strong>${money(line.amount)}</strong></td>
         <td class="no-print consulting-actions">${lineActions(sourceLine)}</td></tr>`;
       return `<tr data-consulting-line="${h(line.id)}" class="${recentlyImportedConsultingLineIds.has(line.id) ? "recently-imported-line" : ""}">
-        <td><strong>${h(line.taskName)}</strong><small>${h(line.serviceName)}${source ? `／${h(sourceType)}：${h(source)}` : imported ? `／資料取込：${h(imported.fileName || "貼付け原文")} p.${h(imported.page || 1)}（要原文照合）` : "／人工入力"}</small></td>
-        <td><strong>${h(basis)}</strong><small>${standard ? incomplete ? "計算規則未完了" : standard.coverageStatus === "verified-rule" ? "出典付き条件規則から自動算出" : "職種別人工表と標準数量から算出" : "人工を直接入力"}</small>${lineBasisDetails(sourceLine, basis)}</td>
+        <td><strong>${h(line.taskName)}</strong><small>${h(line.serviceName)}${source ? `／${h(sourceType)}` : imported ? `／資料取込：${h(imported.fileName || "貼付け原文")} p.${h(imported.page || 1)}（要原文照合）` : "／人工入力"}</small></td>
+        <td><strong>${h(basis)}</strong><small>${standard?.manualLabor ? "職種別に補正後の人工を入力" : standard ? incomplete ? "計算規則未完了" : standard.coverageStatus === "verified-rule" ? "出典付き条件規則から自動算出" : "職種別人工表と標準数量から算出" : "人工を直接入力"}</small>${lineBasisDetails(sourceLine, basis)}</td>
         <td>${h(role?.name || line.role)}</td>
-        <td><input class="consulting-line-days" type="number" min="0" step="0.001" inputmode="decimal" data-decimals="3" value="${h(line.days)}"${readonly}><span class="input-unit">人日</span><small>${standard ? "標準歩掛から算出" : "小数第3位まで"}</small></td>
+        <td><input class="consulting-line-days" type="number" min="0" step="0.001" inputmode="decimal" data-decimals="3" value="${h(line.days)}"${readonly}><span class="input-unit">人日</span><small>${standard?.manualLabor ? "人工入力" : standard ? "標準歩掛から算出" : "小数第3位まで"}</small></td>
         <td>${money(line.dailyRate)}</td><td><strong>${money(line.amount)}</strong></td>
         <td class="no-print consulting-actions">${lineActions(sourceLine)}</td>
       </tr>`;
@@ -644,6 +730,7 @@
     const current = state();
     renderGeologySafety();
     document.querySelectorAll(".consulting-cost").forEach((input) => { input.value = current.costs[input.dataset.cost] || ""; });
+    $("softGroundElectronic").checked = current.options.softGroundElectronic !== false;
     $("consultingElectronicMode").value = current.options.electronicMode;
     if ($("consultingComputerUseManual")) $("consultingComputerUseManual").checked = Boolean(current.options.computerUseManual);
     $("consultingIncludeSurvey").checked = Boolean(current.options.includeSurvey);
@@ -670,6 +757,7 @@
     if (!current.lines.length && !result.additionalCosts.length && !result.totals.surveyBusinessPrice) issues.push("積算内訳がありません。条件・数量から作業を追加してください。");
     issues.push(...exclusionIssues(result));
     if (result.totals.adjustmentSkipped) issues.push("端数が諸経費・一般管理費等を超えるため、その業務価格は1万円止めをせずに表示しています。");
+    if (result.totals.geologySafety && current.lines.some(line=>/-market-enclosure$/.test(line.standardWalk?.id))) issues.push("仮囲いを別途計上しています。安全費率に含まれる費用との重複を確認してください。");
     if (result.totals.geologySafety && (current.costs.geologyIndirect || result.additionalCosts.some((entry) => entry.costBucket === "geologyIndirect"))) issues.push("間接調査費と安全費の自動計上が重複していないか確認してください。");
     if (result.totals.surveyPlanningLabor && app.getActiveSurveyMaster?.()?.scopeStatus === "user-custom") issues.push("調査・計画の測量職種に編集中の測量単価マスターを適用しています。");
     if (result.lines.some((line) => line.lineType !== "amount" && !line.dailyRate)) issues.push("基準日額が0円の職種があります。年度単価を確認してください。");
@@ -694,7 +782,8 @@
       ["設計等・直接人件費", t.designLabor],
       ["設計等・積上直接経費", t.designDirectExpenses],
       ["電子計算機使用料（2%）", t.computerUse],
-      ["電子成果品作成費", t.electronic],
+      ["電子成果品作成費", t.electronic - (t.softGroundElectronic || 0)],
+      ["軟弱地盤解析・電子成果品作成費", t.softGroundElectronic],
       ["設計等・その他原価", t.otherCost],
       ["設計等・一般管理費等", t.generalManagement],
       ["設計等業務価格", t.designBusinessPrice, true],
@@ -937,6 +1026,24 @@
     rememberCurrentConditions();
     const conditionRule = engine.findConditionRule(preset, conditionRules, state().fiscalYear);
     const coverage = engine.classifyPresetCoverage(preset, conditionRule, familyForPreset(preset));
+    if (coverage.status === "incomplete-rule") {
+      const entries = inputValidation.entries.map(({role,days}) => ({
+        id: `consult-${Date.now()}-${role}-${Math.random().toString(16).slice(2)}`,
+        role, days, taskName:preset.label, serviceType:preset.serviceType, costSystem:preset.costSystem,
+        verifiedSource: `${preset.source.url}#page=${preset.source.page} p.${preset.source.page}`,
+        ...(importedSource ? {importSource: importedSource} : {}),
+        standardWalk: {
+          id:preset.id, groupId, fiscalYear:preset.fiscalYear, standardUnit:preset.standardUnit,
+          manualLabor:true, manualBasis:inputValidation.basis, quantitySummary:"人工入力 ／ " + inputValidation.basis,
+          conditionEntries:[], coverageStatus:"manual-labor", coverageLabel:"原表を参照し補正後の人工を手動入力"
+        }
+      }));
+      const invalid = entries.map(entry => engine.resolveEstimateLine(entry,state().fiscalYear,master,rolePrices(),preset,conditionRule,familyForPreset(preset))).find(entry=>!entry.line);
+      if (invalid) { app.notify(invalid.reason); return; }
+      commit(entries);
+      app.notify(`${entries.length}職種の人工を${editing ? "更新" : "追加"}しました`);
+      return;
+    }
     if (!coverage.canCalculate) { app.showMissingInputPopup({ valid: false, reason: coverage.note, focusSelector: "#consultingPreset" }); return; }
     const quantityValues = {};
     document.querySelectorAll(".consulting-rule-quantity").forEach((input) => { quantityValues[input.dataset.quantityKey] = input.value; });
@@ -954,6 +1061,7 @@
     const conditionValues = {};
     const conditionLabels = {};
     document.querySelectorAll(".consulting-rule-condition").forEach((input) => {
+      if (input.disabled) return;
       conditionValues[input.dataset.conditionId] = input.type === "checkbox" ? input.checked : input.value;
       conditionLabels[input.dataset.conditionId] = input.type === "checkbox"
         ? (input.closest("label")?.innerText?.trim() || "")
@@ -1011,7 +1119,7 @@
         ...(importedSource ? { importSource: importedSource } : {}),
         inputDomain: marketValidation.domain,
         correctionFactor: correction.factor * genericFactor,
-        verifiedSource: `${preset.source?.url || ""}${preset.source?.page ? ` p.${preset.source.page}` : ""}`,
+        verifiedSource: `${preset.source?.url || ""}${preset.source?.page ? `#page=${preset.source.page} p.${preset.source.page}` : ""}`,
         standardWalk: {
           id: preset.id, groupId, fiscalYear: preset.fiscalYear, standardUnit: preset.standardUnit,
           quantitySummary, multiplier, correctionFactor: correction.factor * genericFactor,
@@ -1030,7 +1138,7 @@
       taskName: preset.label,
       role,
       days: engine.normalizeDays(Number(days) * multiplier),
-      verifiedSource: `${preset.source?.url || ""}${preset.source?.page ? ` p.${preset.source.page}` : ""}${conditionRule ? `／補正出典：${conditionRule.sources.map((source) => `${source.label} ${source.url}`).join("、")}` : ""}`,
+      verifiedSource: `${preset.source?.url || ""}${preset.source?.page ? `#page=${preset.source.page} p.${preset.source.page}` : ""}${conditionRule ? `／補正出典：${conditionRule.sources.map((source) => `${source.label} ${source.url}`).join("、")}` : ""}`,
       ...(importedSource ? { importSource: importedSource } : {}),
       standardWalk: {
         id: preset.id,
@@ -1062,6 +1170,21 @@
     if (!rule || !target) return;
     const values = {};
     document.querySelectorAll(".consulting-rule-condition").forEach((input) => { values[input.dataset.conditionId] = input.type === "checkbox" ? input.checked : input.value; });
+    if (rule.bridge?.kind === "upper") {
+      const standardGirder = values["count-structure"] === "3";
+      for (const input of target.parentElement.querySelectorAll('[data-condition-id="count-prelim"], [data-condition-id="count-shape"]')) {
+        input.disabled = standardGirder;
+        input.closest("label").hidden = standardGirder;
+      }
+      const span = rule.bridge.ranges.length === 1 ? 0 : Number(values["count-spans"]) - 1;
+      const length = document.querySelector('[data-condition-id="bridgeLength"]');
+      if (length && rule.bridge.ranges[span]) {
+        const [low,high] = rule.bridge.ranges[span];
+        length.min = String(low || 0.001);
+        length.max = String(high);
+        length.closest("label").querySelector("span").textContent = "橋長 L（" + (low ? low + "～" : "") + high + "m" + (low ? "" : "以下") + "）";
+      }
+    }
     const result = engine.calculateConditionCorrection(rule, values);
     target.textContent = result.valid ? (result.entries.length ? `${result.summary}（${conditionText({ conditionEntries: result.entries })}）` : "") : result.reason;
   }
@@ -1077,7 +1200,7 @@
     }
     const conditionRule = engine.findConditionRule(preset, conditionRules, state().fiscalYear);
     const coverage = engine.classifyPresetCoverage(preset, conditionRule, familyForPreset(preset));
-    if (!coverage.canCalculate) {
+    if (!coverage.canCalculate && coverage.status !== "incomplete-rule") {
       app.showMissingInputPopup({ valid: false, reason: coverage.note, focusSelector: "#consultingPreset" });
       return;
     }
@@ -1088,16 +1211,17 @@
     workflow.keywords[activeConsultingScope] = "all";
     workflow.groups[activeConsultingScope] = presetGroup(preset).id;
     renderPresets();
-    $("consultingRuleGroup").value = presetGroup(preset).id;
-    visiblePresets = (rulePack.rules || []).filter((entry) => Number(entry.fiscalYear) === Number(state().fiscalYear)
-      && entry.serviceType === preset.serviceType && presetGroup(entry).id === presetGroup(preset).id
-      && engine.classifyPresetCoverage(entry, engine.findConditionRule(entry, conditionRules, state().fiscalYear), familyForPreset(entry)).canCalculate);
-    $("consultingPreset").innerHTML = visiblePresets.map((entry) => `<option value="${h(entry.id)}">${h(entry.label)}｜${h(entry.standardUnit || "1業務当り")}</option>`).join("");
     $("consultingPreset").value = preset.id;
     pendingPresetLineId = walk ? "" : line.id;
     renderPresetRule();
     if (walk?.groupId) {
-      if (line.lineType === "amount") {
+      if (walk.manualLabor && $("manualWalkBasis")) {
+        $("manualWalkBasis").value = walk.manualBasis || "";
+        for (const entry of state().lines.filter(candidate => sameGroup(line,candidate))) {
+          const input = $("walkDays-" + entry.role);
+          if (input) input.value = entry.days;
+        }
+      } else if (line.lineType === "amount") {
         const method = document.querySelector("#consultingPricingMode");
         if (method) { method.value = "market"; method.dispatchEvent(new Event("change")); }
         const unit = document.querySelector("#consultingMarketUnit");
@@ -1122,8 +1246,8 @@
       updatePresetAddState();
     }
     $("consultingPresetBasis").scrollIntoView({ behavior: "smooth", block: "center" });
-    document.querySelector("#consultingQuantityFields input, #consultingQuantityFields select")?.focus({ preventScroll: true });
-    app.notify(walk ? "数量・条件を修正して「更新」を押してください" : "PDFから追加した作業項目の数量・必要条件を入力してください");
+    document.querySelector("#consultingQuantityFields input:not(:disabled), #consultingQuantityFields select:not(:disabled), .manual-walk-days")?.focus({ preventScroll: true });
+    app.notify(coverage.status === "incomplete-rule" ? "原表を確認し、補正後の人工と算出根拠を入力してください" : walk ? "数量・条件を修正して「更新」を押してください" : "PDFから追加した作業項目の数量・必要条件を入力してください");
   }
 
   function importCandidates(detail) {
@@ -1142,7 +1266,7 @@
       if (!referencedPreset || referencedPreset.serviceType !== entry.serviceType) { rejected += 1; return; }
       const referencedConditionRule = engine.findConditionRule(referencedPreset, conditionRules, current.fiscalYear);
       const referencedCoverage = engine.classifyPresetCoverage(referencedPreset, referencedConditionRule, familyForPreset(referencedPreset));
-      if (!referencedCoverage.canCalculate) { rejected += 1; return; }
+      if (!referencedCoverage.canCalculate && referencedCoverage.status !== "incomplete-rule") { rejected += 1; return; }
       const inputPending = true;
       const id = `consult-import-${Date.now()}-${added}-${Math.random().toString(16).slice(2)}`;
       recentlyImportedConsultingLineIds.add(id);
@@ -1189,8 +1313,8 @@
       const standard = sourceLine?.standardWalk;
       const basisBase = standard?.quantitySummary || (sourceLine?.importSource ? "資料記載人工・要照合" : "基準外・手動調整");
       const basis = [basisBase, conditionText(standard)].filter(Boolean).join("／");
-      const priceSource = line.lineType === "amount" ? `／単価根拠：${sourceLine?.priceSource || "未記録"}` : "";
-      return `<tr><td>${index + 1}</td><td>${h(line.serviceName)}</td><td>${h(line.taskName)}</td><td>${h(basis + priceSource)}</td><td>${h(line.lineType === "amount" ? "市場単価" : roleDefinition(line.serviceType, line.role)?.name || line.role)}</td><td>${h(line.lineType === "amount" ? `${line.quantity} ${line.unit}` : line.days)}</td><td>${money(line.lineType === "amount" ? line.unitPrice : line.dailyRate)}</td><td>${money(line.amount)}</td></tr>`;
+      const priceSource = line.lineType === "amount" ? `／採用単価 ${money(line.unitPrice)} × ${h(line.correctionFactor)}倍／単価根拠：${sourceLine?.priceSource || "未記録"}` : "";
+      return `<tr><td>${index + 1}</td><td>${h(line.serviceName)}</td><td>${h(line.taskName)}</td><td>${h(basis + priceSource)}</td><td>${h(line.lineType === "amount" ? "市場単価" : roleDefinition(line.serviceType, line.role)?.name || line.role)}</td><td>${h(line.lineType === "amount" ? `${line.quantity} ${line.unit}` : line.days)}</td><td>${money(line.lineType === "amount" ? line.correctedUnitPrice : line.dailyRate)}</td><td>${money(line.amount)}</td></tr>`;
     }).join("");
     const sourceRows = currentSources().map((source) => `<li>${h(source.label)}<br><small>${h(source.url)}</small></li>`).join("");
     const additionalRows = (result.additionalCosts || []).map((entry, index) => `<tr><td>${index + 1}</td><td>${h(additionalCostLabel(complianceCatalog.additionalCostCategories, entry.category))}</td><td>${h(entry.name)}<small>${h(additionalCostLabel(complianceCatalog.costBuckets, entry.costBucket))}</small></td><td>${h(entry.quantity)} ${h(entry.unit)}</td><td>${money(entry.unitPrice)}</td><td>${money(entry.amount)}</td><td>${h(entry.source)}${entry.sourceDate ? `（${h(entry.sourceDate)}）` : ""}</td></tr>`).join("");
@@ -1203,7 +1327,7 @@
       ["測量業務価格", t.surveyBusinessPrice], ["調査計画（測量方式）業務価格", t.surveyPlanningBusinessPrice], ["設計・調査計画・解析業務価格", t.designBusinessPrice], ["地質一般調査業務価格", t.geologyBusinessPrice], ["総合業務価格", t.businessPrice], ["消費税", t.tax], ["税込合計", t.total]
     ].map(([label, value], index) => `<tr${index >= 3 ? ' class="total-row"' : ""}><td>${h(label)}</td><td>${money(value)}</td></tr>`).join("");
     const pages = `<section class="report-page">${header("総 合 積 算 総 括 表")}${exclusionNote}<dl class="report-project-meta">${projectRows}</dl><table class="report-table summary-report-table"><thead><tr><th>業務区分</th><th>金額</th></tr></thead><tbody>${summaryRows}</tbody></table><p class="report-caption">地質一般調査諸経費率：${t.geologyTarget ? `${t.geologyOverheadRate.toFixed(1)}%` : "—"} ／ 端数調整済額　設計等 ${money(t.designAdjustment)}・調査計画（測量方式）${money(t.surveyPlanningAdjustment)}・地質一般 ${money(t.geologyAdjustment)}${t.adjustmentSkipped ? "（調整原資不足の業務は原額）" : ""}</p>${footer("総合積算総括表")}</section>
-      <section class="report-page report-long-table">${header("業 務 費 内 訳 書")}<table class="report-table breakdown-report-table"><thead><tr><th>No.</th><th>業務区分</th><th>作業</th><th>積算条件・数量</th><th>職種</th><th>数量・人工</th><th>単価・日額</th><th>金額</th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="empty-report-cell">積算内訳がありません</td></tr>'}</tbody></table><section class="report-note-block"><h2>積上げ費用</h2><p>調査計画（測量方式）直接経費 ${money(t.surveyPlanningDirectExpenses)}／設計等直接経費 ${money(t.designDirectExpenses)}／電子計算機使用料 ${current.options.computerUseManual ? "手動計上" : `${money(t.computerUseLabor)} × 2% ＝ ${money(t.computerUse)}`}／電子成果品 ${money(t.electronic)}／地質直接調査費（人件費以外） ${money(t.geologyDirectNonLabor)}／地質間接調査費 ${money(t.geologyIndirect)}（うち準備費 ${money(t.geologyPreparation)}・安全費自動計上 ${money(t.geologySafety)}）／諸経費対象外 ${money(t.geologyExcluded)}</p></section><section class="report-note-block source-note"><h2>出典</h2><ul>${sourceRows}</ul></section>${footer("業務費内訳書")}</section>
+      <section class="report-page report-long-table">${header("業 務 費 内 訳 書")}<table class="report-table breakdown-report-table"><thead><tr><th>No.</th><th>業務区分</th><th>作業</th><th>積算条件・数量</th><th>職種</th><th>数量・人工</th><th>単価・日額</th><th>金額</th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="empty-report-cell">積算内訳がありません</td></tr>'}</tbody></table><section class="report-note-block"><h2>積上げ費用</h2><p>調査計画（測量方式）直接経費 ${money(t.surveyPlanningDirectExpenses)}／設計等直接経費 ${money(t.designDirectExpenses)}／電子計算機使用料 ${current.options.computerUseManual ? "手動計上" : `${money(t.computerUseLabor)} × 2% ＝ ${money(t.computerUse)}`}／電子成果品 ${money(t.electronic)}${t.softGroundLabor ? "（うち軟弱地盤解析 " + money(t.softGroundElectronic) + "）" : ""}／地質直接調査費（人件費以外） ${money(t.geologyDirectNonLabor)}／地質間接調査費 ${money(t.geologyIndirect)}（うち市場単価等 ${money(t.geologyMarketIndirect)}・準備費 ${money(t.geologyPreparation)}・安全費自動計上 ${money(t.geologySafety)}）／諸経費対象外 ${money(t.geologyExcluded)}</p></section><section class="report-note-block source-note"><h2>出典</h2><ul>${sourceRows}</ul></section>${footer("業務費内訳書")}</section>
       <section class="report-page report-long-table">${header("積 上 費 用 台 帳")}<h2>市場単価・材料・機械・運搬・個別見積</h2><table class="report-table"><thead><tr><th>No.</th><th>区分</th><th>名称・規格</th><th>数量</th><th>単価</th><th>金額</th><th>根拠</th></tr></thead><tbody>${additionalRows || '<tr><td colspan="7" class="empty-report-cell">根拠付き積上げ費用はありません</td></tr>'}</tbody></table><p class="report-disclaimer"><strong>参考試算用・公式帳票ではありません。</strong> 数量条件、追加・控除歩掛、市場単価、機械・材料、運搬・仮設、旅費を最新の公式資料と照合してください。</p>${footer("積上費用台帳")}</section>`;
     const printDocument = $("printDocument");
     printDocument.dataset.mode = "consulting";
@@ -1407,6 +1531,7 @@
       if (key === "mode") renderGeologySafety();
       updateAndRender();
     });
+    $("softGroundElectronic").addEventListener("change", (event) => { state().options.softGroundElectronic = event.target.checked; updateAndRender(); });
     $("consultingComputerUseManual")?.addEventListener("change", (event) => { state().options.computerUseManual = event.target.checked; updateAndRender(); });
     $("consultingIncludeSurvey").addEventListener("change", (event) => { state().options.includeSurvey = event.target.checked; updateAndRender(); });
     $("consultingAdjustBusinessPrice").addEventListener("change", (event) => { state().options.adjustBusinessPrice = event.target.checked; updateAndRender(); });

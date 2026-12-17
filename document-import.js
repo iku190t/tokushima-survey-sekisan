@@ -95,37 +95,65 @@
     return definition.prefixes.some((prefix) => code.startsWith(prefix));
   }
 
-  function isAutomaticConsultingRule(rule) {
-    if (!rule || Number(rule.fiscalYear) !== currentConsultingYear()) return false;
-    const family = (consultingRulePack.families || []).find((entry) => Number(entry.fiscalYear) === Number(rule.fiscalYear)
-      && entry.serviceType === rule.serviceType && entry.familyCode === rule.familyCode);
-    const conditionRule = consultingEngine.findConditionRule(rule, consultingConditionRules, currentConsultingYear());
-    return consultingEngine.classifyPresetCoverage(rule, conditionRule, family).canCalculate;
+  // The shared pack already includes the year-specific notes and market-rate
+  // tasks. Index it once per fiscal year, not on every drag or input event.
+  const consultingCatalogs = new Map();
+  function consultingCatalog() {
+    const year = currentConsultingYear();
+    if (consultingCatalogs.has(year)) return consultingCatalogs.get(year);
+    const byId = new Map();
+    const families = new Map((consultingRulePack.families || [])
+      .filter((family) => Number(family.fiscalYear) === year)
+      .map((family) => [family.serviceType + "/" + family.familyCode, family]));
+    for (const rule of consultingRulePack.rules || []) {
+      if (Number(rule.fiscalYear) !== year) continue;
+      const family = families.get(rule.serviceType + "/" + rule.familyCode);
+      const condition = consultingEngine.findConditionRule(rule, consultingConditionRules, year);
+      const coverage = consultingEngine.classifyPresetCoverage(rule, condition, family);
+      if (!coverage.canCalculate && coverage.status !== "incomplete-rule") continue;
+      byId.set(rule.id, { ...rule, coverage, familyTitle: family?.title });
+    }
+    consultingCatalogs.set(year, byId);
+    return byId;
   }
 
   function consultingRulesForKind(kind = $("pdfManualKind")?.value || "design", applyKeyword = true) {
-    const allowed = consultingServiceIdsByKind[kind] || consultingServiceIdsByKind.design || new Set(["design"]);
-    const rules = (consultingRulePack.rules || []).filter((rule) => {
-      return allowed.has(rule.serviceType) && isAutomaticConsultingRule(rule);
-    });
-    if (!applyKeyword) return rules;
+    const allowed = consultingServiceIdsByKind[kind];
+    if (!allowed) return [];
     const definitions = workCatalog.keywordDefinitions[kind] || [];
-    const selected = definitions.find((entry) => entry.id === activeManualKeywords[kind]) || definitions[0];
-    return rules.filter((rule) => keywordMatchesCode(selected, String(rule.familyCode || ""), definitions));
+    const selected = applyKeyword && definitions.find((entry) => entry.id === activeManualKeywords[kind]);
+    return [...consultingCatalog().values()].filter((rule) => allowed.has(rule.serviceType)
+      && keywordMatchesCode(selected, String(rule.familyCode || ""), definitions));
   }
 
-  function automaticRuleForCandidate(candidate) {
-    const referenced = (consultingRulePack.rules || []).find((entry) => entry.id === candidate?.referenceRuleId);
-    if (isAutomaticConsultingRule(referenced)) return referenced;
-    const sourceKey = analyzer.compact(candidate?.taskName || candidate?.label || candidate?.sourceText || "");
-    if (!sourceKey) return null;
+  function consultingRuleForCandidate(candidate) {
+    if (candidate?.referenceRuleId) {
+      const rule = consultingCatalog().get(candidate.referenceRuleId);
+      return rule?.serviceType === candidate.serviceType ? rule : null;
+    }
+    // Free-text OCR rows are suggestions only. Never infer a manual or
+    // market-rate task from a role/day count, even when the label is unique.
     const kind = businessKindForService(candidate?.serviceType);
-    const matches = consultingRulesForKind(kind, false).filter((rule) => {
-      const ruleKey = analyzer.compact(rule.label);
-      return ruleKey === sourceKey || (sourceKey.length >= 4 && ruleKey.includes(sourceKey)) || (ruleKey.length >= 4 && sourceKey.includes(ruleKey));
-    });
-    const exact = matches.filter((rule) => analyzer.compact(rule.label) === sourceKey);
-    return exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : null;
+    const { rule } = analyzer.matchConsultingTasks(candidate?.taskName, consultingRulesForKind(kind, false));
+    return rule?.serviceType === candidate?.serviceType && rule?.coverage.canCalculate
+      && rule.coverage.status !== "market-rate-input" ? rule : null;
+  }
+
+  function consultingEntryMode(rule) {
+    if (rule?.coverage.status === "incomplete-rule") return { label: "人工入力", inputs: "職種別の人工・算出根拠", status: "人工未入力" };
+    if (rule?.coverage.status === "market-rate-input") return { label: "市場単価", inputs: "数量・市場単価・根拠", status: "数量・単価未入力" };
+    return { label: "標準歩掛", inputs: "数量・適用条件", status: "数量・条件未入力" };
+  }
+
+  function consultingServiceLabel(rule) {
+    return rule.serviceType === "geologyAnalysis" ? "地質解析" : rule.serviceType === "geologyGeneral" ? "地質一般" : "";
+  }
+
+  function consultingOptionLabel(rule) {
+    const mode = consultingEntryMode(rule);
+    const qualifier = rule.familyCode === "3-4" ? consultingServiceLabel(rule) : "";
+    const prefix = mode.label === "標準歩掛" ? "" : "【" + mode.label + "】";
+    return prefix + (qualifier ? qualifier + " " : "") + [rule.label, rule.standardUnit].filter(Boolean).join("｜");
   }
 
   function surveyItemsForManualKeyword(items, kind = "survey") {
@@ -220,17 +248,25 @@
   }
 
   function consultingFamilyLabel(rule) {
-    const family = (consultingRulePack.families || []).find((entry) => Number(entry.fiscalYear) === Number(rule?.fiscalYear) && entry.serviceType === rule?.serviceType && entry.familyCode === rule?.familyCode);
-    return `${rule?.familyCode || "共通"}｜${family?.title || "積算基準項目"}`;
+    if (rule.id.startsWith("design-note-")) return "共通｜生産性向上設計留意書";
+    const kind = businessKindForService(rule.serviceType);
+    const keyword = (workCatalog.keywordDefinitions[kind] || []).find((entry) => entry.prefixes.some((prefix) => rule.familyCode?.startsWith(prefix)));
+    return [rule.familyCode, rule.familyTitle || keyword?.label || "積算基準項目"].filter(Boolean).join("｜");
   }
 
   function selectedManualConsultingRule() {
     const id = $("pdfManualConsultingTaskTemplate").value;
-    return consultingRulesForKind($("pdfManualKind").value, false).find((rule) => rule.id === id) || null;
+    const rule = id && consultingCatalog().get(id);
+    return rule && consultingServiceIdsByKind[$("pdfManualKind").value]?.has(rule.serviceType) ? rule : null;
   }
 
   function syncManualConsultingRule() {
     const rule = selectedManualConsultingRule();
+    const note = $("pdfManualConsultingFields").querySelector(".field-note");
+    const mode = consultingEntryMode(rule);
+    if (note) note.textContent = rule
+      ? consultingOptionLabel(rule) + "。追加後、" + mode.inputs + "を入力するまで計算対象外です。"
+      : "作業項目だけを続けて反映待ちへ追加できます。必要な数量や人工、単価の根拠は各業務画面で入力します。";
     if (!rule) {
       $("pdfManualConsultingService").innerHTML = "";
       $("pdfManualConsultingTask").value = "";
@@ -461,7 +497,7 @@
   function updateManualConsultingTasks(selectedRule = "") {
     const kind = $("pdfManualKind").value;
     const rules = consultingRulesForKind(kind);
-    const preferred = rules.find((rule) => rule.id === selectedRule || rule.label === selectedRule)
+    const preferred = rules.find((rule) => rule.id === selectedRule)
       || rules.find((rule) => rule.id === $("pdfManualConsultingTaskTemplate").value);
     const previousGroup = $("pdfManualConsultingRuleGroup").value;
     const preferredGroup = preferred?.familyCode || previousGroup;
@@ -480,7 +516,7 @@
     const groupRules = rules.filter((rule) => rule.familyCode === group);
     const preferred = groupRules.find((rule) => rule.id === selectedRule);
     $("pdfManualConsultingTaskTemplate").innerHTML = groupRules.length
-      ? '<option value="">作業項目を選択してください</option>' + groupRules.map((rule) => `<option value="${h(rule.id)}">${h(rule.label)}｜${h(rule.standardUnit || "1業務当り")}</option>`).join("")
+      ? '<option value="">作業項目を選択してください</option>' + groupRules.map((rule) => `<option value="${h(rule.id)}">${h(consultingOptionLabel(rule))}</option>`).join("")
       : '<option value="">該当項目なし</option>';
     if (preferred && groupRules.some((rule) => rule.id === preferred.id)) $("pdfManualConsultingTaskTemplate").value = preferred.id;
     syncManualConsultingRule();
@@ -544,14 +580,17 @@
   }
 
   function matchConsultingTaskDrop(text) {
-    const key = analyzer.compact(text);
     const kind = isConsultingBusinessKind($("pdfManualKind").value) ? $("pdfManualKind").value : "design";
-    const matches = consultingRulesForKind(kind, false).filter((rule) => {
-      const taskKey = analyzer.compact(rule.label);
-      return key === taskKey || (key.length >= 3 && taskKey.includes(key)) || (taskKey.length >= 4 && key.includes(taskKey));
-    });
-    const exact = matches.filter((rule) => analyzer.compact(rule.label) === key);
-    return exact.length === 1 ? { rule: exact[0], matches } : matches.length === 1 ? { rule: matches[0], matches } : { rule: null, matches };
+    const result = analyzer.matchConsultingTasks(text, consultingRulesForKind(kind, false));
+    // Retain all matching groups. A saved keyword can prioritize a choice,
+    // but must never silently select a similarly named item in another group.
+    if (result.matches.length > 1) {
+      const group = $("pdfManualConsultingRuleGroup").value;
+      const filtered = new Set(consultingRulesForKind(kind));
+      const rank = (rule) => rule.familyCode === group ? 0 : filtered.has(rule) ? 1 : 2;
+      result.matches.sort((a, b) => rank(a) - rank(b));
+    }
+    return result;
   }
 
   function matchConsultingRoleDrop(text) {
@@ -575,7 +614,7 @@
 
   function keywordForConsultingRule(kind, rule) {
     const definitions = workCatalog.keywordDefinitions[kind] || [];
-    return definitions.find((entry) => entry.id !== "all" && !entry.fallback && keywordMatchesCode(entry, String(rule.familyCode || ""), definitions))?.id || "all";
+    return definitions.find((entry) => entry.id !== "all" && keywordMatchesCode(entry, String(rule.familyCode || ""), definitions))?.id || "all";
   }
 
   function candidateChoiceHtml(choice) {
@@ -584,7 +623,8 @@
       return '<button class="pdf-candidate-choice" type="button" role="option" data-pdf-candidate-choice="' + h(item.code) + '"><strong>' + h(item.name) + '</strong><small>' + h(item.code) + '／' + h(item.category) + '／単位：' + h(item.unit) + '</small><span class="pdf-candidate-choice-scope">測量業務</span></button>';
     }
     const rule = choice.rule;
-    return '<button class="pdf-candidate-choice" type="button" role="option" data-pdf-candidate-choice="' + h(rule.id) + '"><strong>' + h(rule.label) + '</strong><small>' + h(consultingFamilyLabel(rule)) + '／標準単位：' + h(rule.standardUnit || "1業務当り") + '</small><span class="pdf-candidate-choice-scope">' + h(businessKindLabel(choice.kind)) + '</span></button>';
+    const label = consultingServiceLabel(rule) || businessKindLabel(choice.kind);
+    return '<button class="pdf-candidate-choice" type="button" role="option" data-pdf-candidate-choice="' + h(rule.id) + '"><strong>' + h(rule.label) + '</strong><small>' + h(consultingFamilyLabel(rule)) + (rule.standardUnit ? "／" + h(rule.standardUnit) : "") + '</small><span class="pdf-candidate-choice-scope">' + h(label) + '／' + h(consultingEntryMode(rule).label) + '</span></button>';
   }
 
   function openPdfCandidateChoice(lineId, targetType, matches) {
@@ -845,7 +885,10 @@
       return `${item.label}：${Number(item.quantity).toLocaleString("ja-JP", { maximumFractionDigits: 6 })}${item.unit}${source}`;
     }
     if (item.kind === "consulting") {
-      if (item.inputPending) return `${item.taskName}：数量・適用条件未入力（計算対象外）`;
+      if (item.inputPending) {
+        const mode = item.entryMode || consultingEntryMode(consultingCatalog().get(item.referenceRuleId));
+        return `${mode.label}｜${item.taskName}：${mode.inputs}未入力（計算対象外）`;
+      }
       const roleName = rolesFor(item.serviceType).find((role) => role.id === item.role)?.name || item.role;
       return `${item.taskName}／${roleName}：${item.days}人日`;
     }
@@ -859,7 +902,7 @@
   function clickTargetBusinessLabel(target) {
     if (target.item.kind === "survey") return "測量";
     const kind = businessKindForService(target.item.serviceType);
-    return kind === "planning" ? "調査・計画" : kind === "geology" ? "地質" : "設計";
+    return consultingServiceLabel(target.item) || (kind === "planning" ? "調査・計画" : "設計");
   }
 
   function sourceLineIdsForTarget(target) {
@@ -897,7 +940,7 @@
       updateManualSurveyRule(target.item.sourceUnitId || "");
     } else {
       $("pdfManualKind").value = businessKindForService(target.item.serviceType);
-      const rule = automaticRuleForCandidate(target.item);
+      const rule = consultingRuleForCandidate(target.item);
       if (rule) selectDroppedConsultingRule($("pdfManualKind").value, rule);
       else updateManualConsultingServices();
       updateManualConsultingRoles();
@@ -956,7 +999,7 @@
           const missingUnit = !target.item.sourceUnitId;
           setStatus(lineId, "missing", missingQuantity ? "項目追加済み｜数量未入力" : missingUnit ? "項目追加済み｜単位未入力" : "項目追加済み｜入力要確認");
         }
-        else setStatus(lineId, "missing", "項目追加済み｜数量・条件未入力");
+        else setStatus(lineId, "missing", "項目追加済み｜" + target.item.entryMode.status);
       });
     });
     const kind = $("pdfManualKind")?.value;
@@ -969,7 +1012,7 @@
         const complete = hasQuantity && hasUnit && item && checkedQuantity(analyzer.convertSurveyQuantity($("pdfManualSurveyQuantity").value, $("pdfManualSurveySourceUnit").value, item), item) !== null;
         setStatus(itemLineId, complete ? "complete" : "missing", complete ? "入力完了" : !hasQuantity ? "項目追加済み｜数量未入力" : !hasUnit ? "項目追加済み｜単位未入力" : "項目追加済み｜入力要確認");
       } else if (isConsultingBusinessKind(kind) && selectedManualConsultingRule()) {
-        setStatus(itemLineId, "missing", "項目追加済み｜数量・条件未入力");
+        setStatus(itemLineId, "missing", "項目追加済み｜" + consultingEntryMode(selectedManualConsultingRule()).status);
       }
     }
     document.querySelectorAll(".pdf-row-status-highlight").forEach((row) => {
@@ -1022,9 +1065,10 @@
     analysis.masterLabel = activeMaster().label;
     analysis.candidates = analysis.candidates.filter((candidate) => {
       if (candidate.kind !== "consulting") return true;
-      const rule = automaticRuleForCandidate(candidate);
+      const rule = consultingRuleForCandidate(candidate);
       if (!rule) return false;
       candidate.referenceRuleId = rule.id;
+      candidate.entryMode = consultingEntryMode(rule);
       candidate.serviceType = rule.serviceType;
       candidate.taskName = rule.label;
       candidate.role = "";
@@ -1122,15 +1166,18 @@
         target = { type: "candidate", item: candidate };
       }
     } else if (isConsultingBusinessKind($("pdfManualKind").value)) {
-      const rule = selectedManualConsultingRule();
-      const serviceType = rule?.serviceType || "";
-      const taskName = rule?.label || "";
+      const rule = selectedRule;
       if (!rule) { app.notify("積算基準の作業区分と作業項目を選択してください"); return; }
+      const consultingValues = {
+        kind: "consulting", serviceType: rule.serviceType, taskName: rule.label,
+        referenceRuleId: rule.id, entryMode: consultingEntryMode(rule),
+        role: "", days: null, inputPending: true, selected: true
+      };
       if (editingTarget) {
-        Object.assign(editingTarget.item, { kind: "consulting", serviceType, taskName, referenceRuleId: rule.id, role: "", days: null, inputPending: true, selected: true });
+        Object.assign(editingTarget.item, consultingValues);
         target = editingTarget;
       } else {
-        const candidate = { ...source, id: `manual-${++manualCandidateSequence}`, kind: "consulting", serviceType, taskName, referenceRuleId: rule.id, role: "", days: null, inputPending: true };
+        const candidate = { ...source, id: `manual-${++manualCandidateSequence}`, ...consultingValues };
         currentAnalysis.candidates.push(candidate);
         target = { type: "candidate", item: candidate };
       }
@@ -1489,6 +1536,7 @@
       } else if (isConsultingBusinessKind(kind)) {
         $("pdfManualConsultingRuleGroup").value = "";
         updateManualConsultingTasks();
+        updatePdfRowStatuses();
       }
       rememberManualWorkflow();
     });
@@ -1516,8 +1564,8 @@
     });
     $("pdfManualConsultingDays").addEventListener("input", (event) => { enforceDecimalInput(event.target, 3, (value) => Math.round(Math.max(0, Number(value) || 0) * 1000) / 1000); updatePdfRowStatuses(); });
     $("pdfManualConsultingRole").addEventListener("change", updatePdfRowStatuses);
-    $("pdfManualConsultingRuleGroup").addEventListener("change", () => { updateManualConsultingItemsForGroup(); rememberManualWorkflow(); });
-    $("pdfManualConsultingTaskTemplate").addEventListener("change", () => { syncManualConsultingRule(); updateManualAddButtonState(); updatePdfRowStatuses(); });
+    $("pdfManualConsultingRuleGroup").addEventListener("change", () => { updateManualConsultingItemsForGroup(); rememberManualWorkflow(); updatePdfRowStatuses(); });
+    $("pdfManualConsultingTaskTemplate").addEventListener("change", () => { syncManualConsultingRule(); updatePdfRowStatuses(); });
     $("addPdfManualCandidateButton").addEventListener("click", addManualCandidate);
     $("pdfClickSelectedList").addEventListener("click", (event) => {
       const removeButton = event.target.closest("[data-pdf-remove-target]");

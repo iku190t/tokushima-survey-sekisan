@@ -5,8 +5,9 @@
   "survey": [
     {
       "fiscalYear": 2024,
-      "itemCount": 134,
-      "explicitInputDomainCount": 134,
+      "auditedAt": "2026-12-17",
+      "itemCount": 150,
+      "explicitInputDomainCount": 150,
       "unitCounts": {
         "回:integer": 4,
         "機関:integer": 1,
@@ -19,7 +20,7 @@
         "m²:decimal": 18,
         "戸:integer": 1,
         "人:integer": 1,
-        "km²:decimal": 33,
+        "km²:decimal": 49,
         "時間:decimal": 6,
         "日:integer": 3,
         "枚:integer": 2,
@@ -28,8 +29,9 @@
     },
     {
       "fiscalYear": 2025,
-      "itemCount": 134,
-      "explicitInputDomainCount": 134,
+      "auditedAt": "2026-12-17",
+      "itemCount": 150,
+      "explicitInputDomainCount": 150,
       "unitCounts": {
         "回:integer": 4,
         "機関:integer": 1,
@@ -42,7 +44,7 @@
         "m²:decimal": 18,
         "戸:integer": 1,
         "人:integer": 1,
-        "km²:decimal": 33,
+        "km²:decimal": 49,
         "時間:decimal": 6,
         "日:integer": 3,
         "枚:integer": 2,
@@ -51,8 +53,9 @@
     },
     {
       "fiscalYear": 2026,
-      "itemCount": 134,
-      "explicitInputDomainCount": 134,
+      "auditedAt": "2026-12-17",
+      "itemCount": 145,
+      "explicitInputDomainCount": 145,
       "unitCounts": {
         "回:integer": 4,
         "機関:integer": 1,
@@ -65,7 +68,7 @@
         "m²:decimal": 18,
         "戸:integer": 1,
         "人:integer": 1,
-        "km²:decimal": 33,
+        "km²:decimal": 44,
         "時間:decimal": 6,
         "日:integer": 3,
         "枚:integer": 2,

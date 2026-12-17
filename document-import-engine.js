@@ -29,6 +29,34 @@
     return normalizeCharacters(value).toLowerCase().replace(/[\s\u3000・･,，。:：;；「」『』【】\[\]{}()（）]/g, "");
   }
 
+  function taskKey(text) {
+    return compact(String(text || "").normalize("NFKC")
+      .replace(/[‐‑‒–—−]/g, "-").replace(/打ち合わせ|打合わせ|打ち合せ/g, "打合せ")
+      .replace(/[ØøФфϕ⌀](?=\s*\d)/g, "φ").replace(/機械ボーリング/g, "ボーリング")
+      .replace(/れき混じり/g, "礫混じり"));
+  }
+
+  function matchConsultingTasks(text, rules) {
+    const key = taskKey(text);
+    const empty = { rule: null, matches: [] };
+    if (!key || /^(?:[0-9.,]+|業務|作業|数量|単位|標準歩掛|人日|人工)$/.test(key)) return empty;
+    const number = /^\d+(?:-\d+){1,3}$/.test(key)
+      ? new RegExp("(^|[^0-9-])" + escapeRegExp(key) + "(?=$|[^0-9])") : null;
+    const exact = [];
+    const partial = [];
+    for (const rule of rules) {
+      const label = taskKey(rule.label);
+      if (!label) continue;
+      if (key === label) exact.push(rule);
+      else if (number ? (key === rule.familyCode || number.test(label))
+        : (key.length >= 2 && label.includes(key)) || (label.length >= 4 && key.includes(label))) partial.push(rule);
+    }
+    // Identically named geological analysis and general survey items must
+    // remain distinct even if their standard units are also identical.
+    const matches = exact.length ? exact : partial;
+    return { rule: matches.length === 1 ? matches[0] : null, matches };
+  }
+
   function visibleLine(value) {
     let normalized = normalizeCharacters(value);
     if (/(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]\s){3,}/u.test(normalized)) {
@@ -514,5 +542,5 @@
     return { metadata: detectMetadata(safePages, jurisdictions), pages: safePages, candidates, warnings };
   }
 
-  return { normalizeCharacters, compact, numericMatches, surveyUnitOptions, detectSurveyUnitId, splitSurveyQuantityUnit, convertSurveyQuantity, detectMetadata, autoProjectNameField, analyze };
+  return { normalizeCharacters, compact, matchConsultingTasks, numericMatches, surveyUnitOptions, detectSurveyUnitId, splitSurveyQuantityUnit, convertSurveyQuantity, detectMetadata, autoProjectNameField, analyze };
 });

@@ -56,10 +56,78 @@ function levelRegionRule(grade) {
   };
 }
 
+// 0.1km²当り、測量主任技師・測量技師・測量技師補・測量助手・測量補助員の順。
+// 1業務当りの作業計画は従来の独立した行で扱う。
+const pointCloudPhases = {
+  "11-1-2": [
+    ["標定点及び検証点の設置・観測", 0, 4.7, 1.1, 3.3, 1.1],
+    ["UAVによる空中撮影", 0, 3.2, 0, 2, 0.9],
+    ["三次元形状復元（オリジナルデータの作成）", 0, 0, 3.7, 0, 0],
+    ["グラウンドデータの作成及び構造化", 1.2, 1.7, 2.4, 0.8, 0],
+    ["縦横断面データファイル作成", 1.1, 2.5, 2.3, 0.6, 0],
+    ["成果データファイルの作成", 1.4, 1.8, 1.3, 0.7, 0]
+  ],
+  "11-2-2": [
+    ["標定点の設置・観測", 0, 4.9, 0, 2, 2.5],
+    ["地上レーザ計測", 0, 7.6, 8, 0, 0],
+    ["グラウンドデータ等の作成", 1, 3, 4.2, 0, 0],
+    ["縦横断面データファイル作成", 1, 2.9, 5.3, 0, 0],
+    ["成果データファイルの作成", 1.1, 4.4, 6.4, 0, 0]
+  ],
+  "11-3-2": [
+    ["調整点および検証点の設置", 0, 4.7, 2.5, 2.7, 0],
+    ["UAVレーザ計測", 0, 3.1, 2, 2.9, 0],
+    ["点群編集", 0, 11.8, 10.3, 10.4, 0],
+    ["三次元点群データファイルの作成", 0, 1.8, 3.3, 0, 0],
+    ["数値地形図データファイルの作成", 0, 3.7, 5.9, 0, 0]
+  ]
+};
+
+function applyPointCloudPhases(master) {
+  const year = master.fiscalYear;
+  const roles = ["surveyChief", "surveyEngineer", "surveyAssistantEngineer", "surveyAssistant", "surveyWorker"];
+  const pdf = (file, page) => "https://www.mlit.go.jp/tec/content/" + file + ".pdf#page=" + page;
+  const ratioUrl = { 2024: pdf("001984389", 7), 2025: pdf("001984381", 12), 2026: pdf("001867427", 18) }[year];
+  master.workItems = master.workItems.filter((item) => !item.pointCloudDetail);
+  for (const [code, phases] of Object.entries(pointCloudPhases)) {
+    const laser = code === "11-3-2";
+    if (laser && year === 2026) continue; // 令和8年は既存の8工程。旧5工程と同一コードを使わない。
+    const index = master.workItems.findIndex((item) => item.code === code);
+    const bundle = master.workItems[index];
+    const section = Number(code.split("-")[1]);
+    const url = year === 2026 ? pdf("001867427", 10 + section)
+      : laser && year === 2025 ? pdf("001984381", 7) : pdf("001589929", 11 + section);
+    bundle.source = { url, label: "国土交通省 " + bundle.category + " 標準歩掛", standardPage: Number(url.split("#page=")[1]), ...(laser ? {} : { ratioUrl }) };
+    bundle.pointCloudBundle = code;
+    const optional = year < 2026 && !laser;
+    bundle.applicability.note = "測定面積0.2km²以下。作業計画は別途計上" +
+      (optional ? "。一式には縦横断面データファイル作成を含みます。不要な場合は個別工程を選んでください" : "");
+    const details = phases.map(([phase, ...days], i) => {
+      const note = optional && phase.startsWith("縦横断面") ? "断面データを作成する場合のみ計上。" : "";
+      return {
+        ...bundle,
+        code: code + "-" + ((laser ? 11 : 1) + i),
+        pointCloudDetail: true,
+        name: bundle.category + " " + phase,
+        laborDays: Object.fromEntries(roles.map((role, j) => [role, days[j]]).filter(([, value]) => value > 0)),
+        applicability: { ...bundle.applicability, note: "測定面積0.2km²以下。" + note +
+          (laser ? "機械経費等は別途計上" : "同じ作業グループの機械経費等は一度だけ計上") }
+      };
+    });
+    for (const role of roles) {
+      const total = details.reduce((sum, item) => sum + Math.round((item.laborDays[role] || 0) * 10), 0);
+      if (total !== Math.round((bundle.laborDays[role] || 0) * 10)) throw new Error(year + " " + code + " " + role);
+    }
+    master.workItems.splice(index + 1, 0, ...details);
+  }
+  master.audit.standardItemCount = master.workItems.length;
+}
+
 function applySurveyCalculationRules(master) {
   if (master.jurisdictionCode === "mlit") {
     master.rounding.businessPriceUnit = 10000;
-    master.masterVersion = master.fiscalYear + ".national-reference.2";
+    master.masterVersion = master.fiscalYear + ".national-reference.3";
+    applyPointCloudPhases(master);
     const additions = [
       ["国土交通省 参考資料 総則（端数処理・業務価格）", "001082359.pdf#page=2"],
       ["国土交通省 測量業務標準歩掛（水準・路線・河川・深浅・用地）", "001122923.pdf"],
@@ -202,13 +270,14 @@ for (const entry of surveyFiles) {
   const counts = {};
   for (const item of master.workItems || []) {
     const spec = domain(item.unit);
+    if (item.pointCloudDetail) spec.status = "audited-2026-12-17";
     item.quantityDecimals = spec.decimals;
     item.quantityInput = spec;
     counts[`${item.unit}:${spec.kind}`] = (counts[`${item.unit}:${spec.kind}`] || 0) + 1;
   }
   fs.writeFileSync(entry.file, JSON.stringify(master, null, 2) + "\n", "utf8");
   masters.push(master);
-  audit.survey.push({ fiscalYear: entry.year, itemCount: master.workItems.length, explicitInputDomainCount: master.workItems.filter((item) => item.quantityInput?.status).length, unitCounts: counts });
+  audit.survey.push({ fiscalYear: entry.year, auditedAt: "2026-12-17", itemCount: master.workItems.length, explicitInputDomainCount: master.workItems.filter((item) => item.quantityInput?.status).length, unitCounts: counts });
 }
 for (const entry of compatibilitySurveyFiles) {
   const master = JSON.parse(fs.readFileSync(entry.file, "utf8"));
@@ -231,7 +300,12 @@ for (const entry of JSON.parse(catalogText).masters) {
   catalogText = catalogText.replace(entry.sha256, crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
 }
 fs.writeFileSync(catalogFile, catalogText, "utf8");
-if (process.argv.includes("--survey-only")) process.exit(0);
+const domainAuditFile = path.join(root, "data", "source-audits", "input-domain-audit.json");
+if (process.argv.includes("--survey-only")) {
+  const saved = JSON.parse(fs.readFileSync(domainAuditFile, "utf8"));
+  fs.writeFileSync(domainAuditFile, JSON.stringify({ ...saved, survey: audit.survey }, null, 2) + "\n", "utf8");
+  process.exit(0);
+}
 
 const pack = JSON.parse(fs.readFileSync(rulePackFile, "utf8"));
 const consultingCounts = {};
@@ -243,5 +317,5 @@ audit.consulting = { ruleCount: pack.rules.length, explicitInputDomainCount: pac
 pack.inputDomainAudit = { auditedAt: audit.auditedAt, ruleCount: audit.consulting.ruleCount, status: "explicit-all-rules" };
 fs.writeFileSync(rulePackFile, JSON.stringify(pack, null, 2) + "\n", "utf8");
 fs.writeFileSync(path.join(root, "data", "consulting-rule-pack.js"), `window.CONSULTING_RULE_PACK = ${JSON.stringify(pack)};\n`, "utf8");
-fs.writeFileSync(path.join(root, "data", "source-audits", "input-domain-audit.json"), JSON.stringify(audit, null, 2) + "\n", "utf8");
+fs.writeFileSync(domainAuditFile, JSON.stringify(audit, null, 2) + "\n", "utf8");
 console.log(JSON.stringify(audit, null, 2));

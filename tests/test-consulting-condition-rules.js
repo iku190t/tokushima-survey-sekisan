@@ -106,6 +106,127 @@ for (const year of [2024, 2025, 2026]) {
   }
 }
 
+const expanded = pack.rules.concat(rules.additionalPresets(pack.rules));
+assert.strictEqual(expanded.length - pack.rules.length, 23 * 3);
+assert.strictEqual(rules.additionalPresets(expanded).length, 0, "追加読込で候補が重複しない");
+const pages = new Map(require("../data/source-audits/mlit-effective-rule-pages.json").documents.map((doc) => [doc.url, doc.pages]));
+for (const year of [2024, 2025, 2026]) {
+  const fiscal = expanded.filter((r) => r.fiscalYear === year);
+  const totalRows = fiscal.filter((item) => engine.findConditionRule(item, rules, year)?.status === "subtotal");
+  assert.strictEqual(totalRows.length, 11);
+  for (const item of totalRows) assert.strictEqual(engine.classifyPresetCoverage(item, engine.findConditionRule(item, rules, year)).status, "reference-only");
+  const rows = fiscal.flatMap((preset) => {
+    const rule = engine.findConditionRule(preset, rules, year);
+    if (!rule?.presetOverrides) return [];
+    return [{ ...preset, ...rule.presetOverrides, rule, label: rule.displayName, originalLabel: preset.label }];
+  });
+  const find = (pattern) => {
+    const item = rows.find((r) => pattern.test(r.label));
+    assert.ok(item, String(pattern));
+    return item;
+  };
+  const auto = rows.filter((r) => r.rule.status === "verified-rule");
+  assert.strictEqual(auto.length, 235);
+  assert.strictEqual(rows.length - auto.length, 11);
+  for (const item of auto) {
+    const rule = engine.findConditionRule(item, rules, year);
+    assert.strictEqual(rule.id, item.rule.id, "表示名変更後も同じ原表");
+    for (const source of rule.sources) assert.ok(source.pages.every((page) => page >= 1 && page <= pages.get(source.url)), source.url);
+    const conditionValues = Object.fromEntries(rule.inputs.map((i) => [i.id, i.type === "number-limit" ? Math.max(0.5,i.min || 0) : i.options[0].value]));
+    const quantities = engine.parseStandardQuantity(item.standardUnit, item.quantitySpec).dimensions.map((d) => {
+      assert.ok(engine.inputDomainForUnit(d.unit).known);
+      return { key: d.key, quantity: d.baseQuantity };
+    });
+    const standardWalk = { id: item.id, fiscalYear: year, conditionsConfirmed: true, quantities, conditionValues, conditionRuleId: rule.id };
+    for (const role of Object.keys(item.roles)) {
+      const saved = { id: "saved", role, serviceType: item.serviceType, standardWalk, days: 99999 };
+      const result = engine.resolveEstimateLine(saved, year, master, prices[year].roles, item, rule);
+      assert.ok(result.line?.days > 0 && result.line.days !== saved.days, item.id + " " + role + " " + result.reason);
+      assert.strictEqual(result.line.softGround, item.serviceType === "geologyAnalysis");
+    }
+  }
+  const sum = (pattern) => ["designDirector","designLead","designEngineerA","designEngineerB","designEngineerC","designTechnician"].map((role) =>
+    engine.normalizeDays(auto.filter((r) => pattern.test(r.label)).reduce((a,r) => a + (r.roles[role] || 0), 0)));
+  assert.deepStrictEqual(sum(/砂防堰堤予備/), [0, 7.2, 10.2, 12.2, 10.5, 14.5]);
+  assert.deepStrictEqual(sum(/砂防堰堤詳細/), [0, 3.7, 14.8, 28.7, 31, 36.1]);
+  assert.deepStrictEqual(sum(/地下横断歩道/), [0, 6.5, 20, 33.4, 28.9, 28.5]);
+  assert.deepStrictEqual(sum(/樋門詳細設計 柔構造 (?!加算)/), [2, 12, 25, 64.8, 39.3, 46.5]);
+  assert.deepStrictEqual(sum(/樋門詳細設計 剛支持直接基礎 (?!加算)/), [2.5, 10, 24, 45.1, 36.6, 36.5]);
+  assert.deepStrictEqual(sum(/護岸詳細設計 片岸/), [0, 2.5, 9.5, 16.8, 12.8, 9]);
+  assert.deepStrictEqual(sum(/護岸詳細設計 両岸/), [0, 3, 10.5, 21.7, 16.7, 12.5]);
+  const quantity = (item, quantity1, quantity2) => engine.calculateStandardQuantity(item.standardUnit, { quantity1, quantity2 }, item.quantitySpec);
+  const multiplier = (item, q, q2) => engine.calculateRuleQuantityMultiplier(quantity(item, q, q2), item.rule).multiplier;
+  const correction = (pattern, values) => engine.calculateConditionCorrection(find(pattern).rule, values);
+  // 国交省 土木設計業務参考資料の積算例（001122930 pp.49–51、001279053 p.6）。
+  const tBridge = find(/3径間連続ポストテンションT桁橋/);
+  const bridgeValues = {"count-structure":"1","count-spans":"3","count-prelim":"2","count-shape":"4",bridgeLength:168};
+  const upper = (changes) => engine.calculateConditionCorrection(tBridge.rule,{...bridgeValues,...changes});
+  assert.strictEqual(upper({}).factor, 2.048);
+  const standard = engine.calculateConditionCorrection(tBridge.rule, {"count-structure":"3","count-spans":"3",bridgeLength:168});
+  assert.strictEqual(standard.factor,0.6);
+  assert.deepEqual(standard.entries,upper({"count-structure":"3"}).entries);
+  assert.strictEqual(upper({"count-structure":"2",bridgeLength:160}).factor, 1.31235);
+  assert.strictEqual(upper({bridgeLength:253.5}).valid, true);
+  assert.strictEqual(upper({bridgeLength:253.501}).valid, false);
+  assert.strictEqual(upper({bridgeLength:77.999}).valid, false);
+  assert.strictEqual(correction(/単純ポストテンションT桁橋/,{...bridgeValues,"count-structure":"3",bridgeLength:30}).factor, 0.6);
+  assert.strictEqual(correction(/逆T式橋台/,{"count-structure":"2"}).factor, 0.7);
+  assert.strictEqual(correction(/架設計画$/,{"count-method":"3"}).factor, 2.47);
+  for (const structure of ["1","2","3"]) {
+    const role = Object.keys(tBridge.roles)[0];
+    const standardWalk = {id:tBridge.id, fiscalYear:year, conditionsConfirmed:true, quantities:[{key:"quantity1",quantity:1}],
+      conditionValues:{...bridgeValues,"count-structure":structure}, conditionRuleId:tBridge.rule.id};
+    const checked = engine.resolveEstimateLine({role,serviceType:"design",standardWalk}, year, master, prices[year].roles,tBridge,tBridge.rule);
+    const result = engine.calculateEstimate({lines:[checked.line],fiscalYear:year},master,prices[year].roles);
+    const labor = structure === "1" ? engine.floorYen(tBridge.roles[role] * prices[year].roles[role]) : 0;
+    assert.strictEqual(result.totals.computerUseLabor,labor);
+    assert.strictEqual(result.totals.computerUse,engine.floorYen(labor*2/100));
+  }
+  const bank = find(/護岸詳細設計 片岸 設計計画/);
+  assert.strictEqual(multiplier(bank, 400), 1.5);
+  assert.strictEqual(multiplier(bank, 1400), 4);
+  assert.strictEqual(quantity(bank, 1400.1).valid, false);
+  assert.strictEqual(multiplier(find(/流末処理工/), 35), 3.5);
+  assert.strictEqual(correction(/砂防堰堤予備/, { damHeight: 15 }).valid, false);
+  assert.strictEqual(correction(/砂防堰堤予備/, { damHeight: 14.999 }).valid, true);
+  assert.strictEqual(correction(/地下横断歩道.*数量計算/, { "count-crossing": "1", "count-alignment": "2" }).factor, 0.75);
+  assert.strictEqual(correction(/樋門詳細設計 柔構造/, { designFlow: 50, "count-section": "1", "count-channels": "2", "count-length": "6" }).factor, 1.27);
+  assert.strictEqual(correction(/樋門詳細設計 柔構造/, { designFlow: 50.1, "count-section": "1", "count-channels": "2", "count-length": "6" }).valid, false);
+  for (const [pattern, limit, expected] of [[/現況 地盤破壊/,11,2.65],[/現況 地盤変形/,6,1.53],[/対策後 地盤圧密/,21,2.7],[/対策後 地盤液状化/,8,1.32]]) {
+    const item = find(pattern);
+    assert.strictEqual(multiplier(item, 1), 1);
+    assert.strictEqual(multiplier(item, limit), expected);
+    assert.strictEqual(quantity(item, limit + 1).valid, false);
+  }
+  const water = find(/デジタル自記紙 雨量/);
+  assert.strictEqual(water.roles.surveyAssistantEngineer, 0.01);
+  assert.strictEqual(water.roles.surveyAssistant, 0.22);
+  assert.strictEqual(multiplier(water, 3, 12), 36);
+  assert.strictEqual(quantity(water, 3, 1.5).valid, false);
+  assert.strictEqual(multiplier(find(/水文資料整理.*報告書/), 1), 10.675);
+  assert.strictEqual(multiplier(find(/水文観測所.*報告書/), 10), 20.17);
+  assert.strictEqual(multiplier(find(/データベース登録/), 10, 2), 5.7);
+  const manual = find(/定期保守点検 雨量計/);
+  const line = { serviceType: "planning", role: "surveyAssistant", days: 2, standardWalk: { id: manual.id, fiscalYear: year, coverageStatus: "manual-labor", manualLabor: true, manualBasis: "移動込み" } };
+  const validate = () => engine.resolveEstimateLine(line, year, master, prices[year].roles, manual, manual.rule);
+  assert.strictEqual(validate().line.costSystem, "survey");
+  line.standardWalk.manualBasis = " ";
+  assert.ok(validate().reason);
+  const electronic = (labor, options = {}) => engine.calculateEstimate({ lines: [{ serviceType: "geologyAnalysis", role: "a", days: 1, softGround: true }], options }, master, { a: labor }).totals;
+  assert.strictEqual(electronic(24999).softGroundElectronic, 0);
+  assert.strictEqual(electronic(25000).softGroundElectronic, 1000);
+  assert.strictEqual(electronic(25000000).softGroundElectronic, 400000);
+  assert.strictEqual(electronic(25000000, { softGroundElectronic: false }).electronic, 0);
+}
+const marketRule = { method: "product", inputs: [0.10, 0.15].map((rate,i) => ({ type: "select-rate", id: "factor"+i, required:true, options:[{value:"yes",rate}] })) };
+const marketPreset = { id: "market", fiscalYear: 2026, serviceType: "geologyGeneral", verificationStatus: "verified", marketOnly:true, marketRule, marketUnit:"m" };
+const marketLine = { serviceType: "geologyGeneral", lineType: "amount", unitPrice: 101, quantity:10, unit:"m", priceSource:"見積", standardWalk:{ id:"market", fiscalYear:2026, conditionsConfirmed:true, conditionValues:{factor0:"yes",factor1:"yes"} } };
+const resolveMarket = () => engine.resolveEstimateLine(marketLine, 2026, master, prices[2026].roles, marketPreset, marketRule);
+assert.strictEqual(engine.findConditionRule(marketPreset, rules, 2026), marketRule);
+assert.strictEqual(engine.calculateRoleLine(resolveMarket().line, {}, master.serviceTypes).amount, 1280, "補正後の円単価を切り捨ててから数量を掛ける");
+marketLine.unit = "km";
+assert.ok(resolveMarket().reason);
+
 const inventory = JSON.parse(fs.readFileSync(path.join(root, "data", "source-audits", "mlit-effective-rule-pages.json"), "utf8"));
 assert.strictEqual(inventory.effectiveEdition, 2011, "現行系列は平成23年度版を基礎とする");
 assert.strictEqual(inventory.effectiveThroughFiscalYear, 2026, "令和8年度改定まで監査する");

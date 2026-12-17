@@ -290,6 +290,7 @@
       ["年度の積算基準・改定確認", sourceLink(measurementStandard, `${eraYear(master.fiscalYear)} 国土交通省 測量業務積算基準`), "年度・適用内容を確認"],
       ["技術者単価", sourceLink(rolePrices, `${eraYear(master.fiscalYear)} 設計業務委託等技術者単価`), `${eraYear(master.rateYear || master.fiscalYear)}適用`]
     ];
+    if (item?.source?.ratioUrl) rows.push(["機械経費等", sourceLink({url:item.source.ratioUrl}, "国土交通省　経費の算出方法"), "対象工程の共通経費"]);
     if (gsiRegulation) rows.push(["作業規程上の分類", `<a href="${h(gsiRegulation.url)}" target="_blank" rel="noopener noreferrer">${h(officialSourceTitle(gsiRegulation))}</a>`, h(regulationPathForItem(item))]);
     return rows;
   }
@@ -696,6 +697,7 @@
   function projectChanged() {
     clearTimeout(saveTimer);
     recentlyImportedSurveyLineIds.clear();
+    if ($("surveyCloudGroup")) $("surveyCloudGroup").value = "";
     selectedSurveyQuantityKey = "";
     $("newItemQuantity").value = "";
     document.dispatchEvent(new CustomEvent("ezsekisan:projectchanged"));
@@ -753,11 +755,16 @@
 
   function currentResult() {
     const master = activeMaster();
-    const prepared = Object.assign({}, estimate, {
-      lines: estimate.lines.map((line) => ({ ...line, masterItem: master.workItems.find((item) => item.code === line.code) }))
-        .filter((line) => !line.inputPending && !surveyLineError(line, line.masterItem, master))
-    });
-    return window.SekisanEngine.calculateEstimate(prepared, master);
+    const lines = estimate.lines.map((line) => ({ ...line, masterItem: master.workItems.find((item) => item.code === line.code) }))
+      .filter((line) => !line.inputPending && !surveyLineError(line, line.masterItem, master));
+    const result = window.SekisanEngine.calculateEstimate({ ...estimate, lines }, master);
+    result.pointCloudIssues = new Map();
+    for (const line of lines) {
+      if (!line.masterItem.pointCloudDetail) continue;
+      const reason = window.SekisanEngine.pointCloudIssue(line,lines);
+      if (reason) result.pointCloudIssues.set(line.id, reason);
+    }
+    return result;
   }
 
   function populateMasterSelects() {
@@ -872,6 +879,8 @@
     const applicability = item.applicability
       ? `<details class="consulting-applicability"><summary>適用範囲</summary><ol><li>${h(item.applicability.note)}</li></ol></details>`
       : "";
+    const lastGroup = $("surveyCloudGroup")?.value || "";
+    const groupField = item.pointCloudBundle ? `<label class="field"><span>作業グループ（任意）</span><input id="surveyCloudGroup" type="text" maxlength="60" value="${h(lastGroup)}" placeholder="例　A工区"><small>同じ範囲の工程は同じ名前と面積にします。空欄同士も同じグループです。${item.pointCloudDetail && item.expenseFormula ? "一部工程だけでも共通機械経費等は1回分を計上します。部分委託時は計上範囲を確認してください。" : ""}</small></label>` : "";
     const areaInput = needsWorkArea(item) ? '<label class="field"><span>作業面積（km²）</span><input type="number" id="surveyWorkArea" min="0" step=".001" placeholder="適用範囲の確認用"></label>' : "";
     const conditionInput = item.conditionFormula
       ? `<label class="field"><span>${h(item.conditionFormula.label)}（${h(item.conditionFormula.unit)}）</span><input id="surveyConditionValue" type="number" min="0" step="0.1" inputmode="decimal" value="${h(item.conditionFormula.default)}"><small>${h(item.conditionFormula.note || "入力値から規定の補正係数を自動計算します。")}</small></label>`
@@ -891,7 +900,7 @@
     const noConditions = !applicability && !conditionInput && !correctionInputs && !formulaDetails
       ? "<p>この作業項目に選択が必要な適用条件・補正はありません。</p>"
       : "";
-    $("surveyConditionFields").innerHTML = `<fieldset><legend>測量積算基準の適用範囲・条件表・補正</legend>${areaInput}${conditionInput}${correctionInputs}${applicability}${formulaDetails}${manualNote}${noConditions}</fieldset>`;
+    $("surveyConditionFields").innerHTML = `<fieldset><legend>測量積算基準の適用範囲・条件表・補正</legend>${groupField}${areaInput}${conditionInput}${correctionInputs}${applicability}${formulaDetails}${manualNote}${noConditions}</fieldset>`;
     applySurveyConditionMemory(item);
   }
 
@@ -1062,13 +1071,14 @@
       const qRule = quantityRule(item, master);
       const itemEditorOptions = surveyItemsForScope(master).map((candidate) => `<option value="${h(candidate.code)}" ${candidate.code === line.code ? "selected" : ""}>${h(candidate.code)}｜${h(candidate.name)}</option>`).join("");
       const areaInput = needsWorkArea(item) ? `<label class="mini-field">作業面積（km²）<input type="number" min="0" step=".001" class="table-input line-area" value="${h(line.workArea ?? "")}"></label>` : "";
-      const conditionInput = areaInput + (item.conditionFormula ? `<label class="mini-field">${h(item.conditionFormula.label)} <input class="table-input line-condition" type="number" min="0" step=".1" value="${h(line.conditionValue ?? "")}">${h(item.conditionFormula.unit)}</label><small>${h(item.conditionFormula.note)}</small>` : "");
+      const cloudGroup = item.pointCloudBundle ? `<label class="mini-field">作業グループ<input class="table-input line-cloud-group" type="text" maxlength="60" placeholder="指定なし" value="${h(line.pointCloudGroup || "")}"></label>` : "";
+      const conditionInput = cloudGroup + areaInput + (item.conditionFormula ? `<label class="mini-field">${h(item.conditionFormula.label)} <input class="table-input line-condition" type="number" min="0" step=".1" value="${h(line.conditionValue ?? "")}">${h(item.conditionFormula.unit)}</label><small>${h(item.conditionFormula.note)}</small>` : "");
       const rulesInput = (item.correctionRules || []).map((rule) => renderCorrectionRule(rule, line)).join("");
       const precisionInput = item.precisionRateOptions ? `<label class="mini-field">精度係数 <select class="line-precision">${item.precisionRateOptions.map((option) => `<option value="${option.rate}" ${num(line.precisionRate, item.precisionRate) === option.rate ? "selected" : ""}>${h(option.label)} ${(option.rate * 100).toFixed(0)}%</option>`).join("")}</select></label>` : `<small>精度係数：${item.precisionEligible ? `${(num(calculated?.precisionRate, item.precisionRate) * 100).toFixed(0)}%` : item.manualCostRequired ? "別途計上" : "対象外"}</small>`;
       const priceCell = item.pricingMode === "manualUnitPrice" ? `<label class="mini-field">入力単価 <input class="table-input line-manual-price" type="number" min="0" step="1" value="${h(line.manualUnitPrice || "")}">円</label>` : `<strong>${yen.format(calculated?.totalUnitPrice ?? calculated?.unitPrice ?? 0)}</strong><small>${numberFormat.format(calculated?.priceQuantity || 1)}${h(item.unit)}当り${calculated?.totalUnitPrice != null && calculated?.precision ? "（精度込）" : ""}</small>`;
       const manualInput = `<label class="mini-field">手動追加 <span class="percent-wrap"><input class="table-input line-correction" type="number" step=".1" value="${h(enginePercent(line.correctionRate))}"><span>%</span></span></label>`;
       if (!calculated) {
-        const reason = surveyLineError(line, item, master);
+        const reason = result.pointCloudIssues?.get(line.id) || surveyLineError(line, item, master);
         const message = reason === "数量未入力" ? "数量未入力（計算対象外）" : reason + "（計算対象外）";
         return `<tr data-line-id="${h(line.id)}" class="pending-input-row ${recentlyImportedSurveyLineIds.has(line.id) ? "recently-imported-line" : ""}">
           <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select>
@@ -1085,6 +1095,7 @@
       const unitAudit = item.pricingMode === "manualUnitPrice"
         ? `<p><b>入力した1${h(item.unit)}当り単価</b>${yen.format(calculated.unitPrice)}</p>`
         : `<p><b>補正後の${numberFormat.format(calculated.priceQuantity)}${h(item.unit)}当り</b>${yen.format(calculated.rawTotalUnitPrice ?? calculated.rawUnitPrice)} → ${yen.format(calculated.totalUnitPrice ?? calculated.unitPrice)}（${estimate.options.useFourSignificantDigits === false ? "円未満切捨て" : "有効4桁止め"}）</p>`;
+      const groupMemo = item.pointCloudDetail ? `<small class="point-cloud-memo">${item.expenseFormula ? (calculated.sharedExpenseApplied ? "この工程に共通機械経費等を計上" : "共通機械経費等は同じグループに計上済み") : "機械経費等は別途計上"}${calculated.groupAdjustment ? " ／ 合算調整 " + yen.format(calculated.groupAdjustment) : ""}</small>` : "";
       const auditDetail = `<details class="calc-detail"><summary>計算根拠を見る</summary><div class="calc-detail-body">
         <p><b>標準直接人件費</b>${yen.format(calculated.standardLabor)}</p>
         <p><b>標準機械経費</b>${yen.format(calculated.standardMachine)}</p>
@@ -1096,16 +1107,16 @@
         ${calculated.totalUnitPrice != null ? `<p><b>標準精度管理費</b>${yen.format(calculated.standardPrecision)}</p>` : ""}
         ${unitAudit}
         ${calculated.totalUnitPrice != null ? `
-        <p><b>精度管理費を含む金額</b>${directFormula} ＝ ${yen.format(calculated.total)}</p>
-        <p><b>うち精度管理費</b>${yen.format(calculated.standardPrecision)} × ${calculated.correctionFactor} × ${calculated.appliedQuantity} ÷ ${calculated.standardQuantity} ＝ ${yen.format(calculated.precision)}</p>
+        <p><b>精度管理費を含む金額</b>${directFormula}${calculated.groupAdjustment ? " ＋ 工程合算調整 " + yen.format(calculated.groupAdjustment) : ""} ＝ ${yen.format(calculated.total)}</p>
+        <p><b>うち精度管理費</b>${yen.format(calculated.standardPrecision)} × ${calculated.correctionFactor} × ${calculated.appliedQuantity} ÷ ${calculated.standardQuantity}${calculated.groupPrecisionAdjustment ? " ＋ 工程合算調整 " + yen.format(calculated.groupPrecisionAdjustment) : ""} ＝ ${yen.format(calculated.precision)}</p>
         <p><b>直接作業費</b>${yen.format(calculated.total)} − ${yen.format(calculated.precision)} ＝ ${yen.format(calculated.directWork)}</p>` : `
-        <p><b>直接作業費</b>${directFormula} ＝ ${yen.format(calculated.directWork)}</p>
-        <p><b>精度管理費</b>(${yen.format(calculated.precisionLabor)}＋${yen.format(calculated.precisionMachine)}) × ${(calculated.precisionRate * 100).toFixed(0)}% ＝ ${yen.format(calculated.precision)}</p>`}
+        <p><b>直接作業費</b>${directFormula}${calculated.groupAdjustment ? "（工程合算調整含む）" : ""} ＝ ${yen.format(calculated.directWork)}</p>
+        <p><b>精度管理費</b>(${yen.format(calculated.precisionLabor)}＋${yen.format(calculated.precisionMachine)}) × ${(calculated.precisionRate * 100).toFixed(0)}%${calculated.groupPrecisionAdjustment ? " ＋ 工程合算調整 " + yen.format(calculated.groupPrecisionAdjustment) : ""} ＝ ${yen.format(calculated.precision)}</p>`}
         <p class="calc-source">${(() => { const source = item.source?.url ? item.source : (master.sourceLinks || []).find((entry) => typeof entry === "object" && String(entry.label || "").includes("第1編 測量業務")) || (master.sourceLinks || [])[0]; const label = source?.label || "国土交通省 標準積算基準書 第1編 測量業務"; const pageText = item.source?.standardPage ? `p.${h(item.source.standardPage)}${item.source.ratioPage ? `／直接経費率 p.${h(item.source.ratioPage)}` : ""}` : "現行全編の項目別ページ未対応"; return source?.url && /^https:\/\//i.test(source.url) ? `出典：<a href="${h(source.url)}" target="_blank" rel="noopener noreferrer">${h(label)}</a> ${pageText}` : `出典：${h(label)} ${pageText}`; })()}</p>
       </div></details>`;
       const importSource = line.importSource ? `<small>資料取込：${h(line.importSource.fileName || "貼付け原文")} p.${h(line.importSource.page || 1)}／${line.importSource.method === "ocr" ? "OCR" : "文字抽出"}／要原文照合</small>` : "";
       return `<tr data-line-id="${h(line.id)}" class="${recentlyImportedSurveyLineIds.has(line.id) ? "recently-imported-line" : ""}">
-        <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select><span class="item-code">クリックして作業項目を変更 ｜ 標準歩掛 ${numberFormat.format(item.standardQuantity)} ${h(item.unit)} 一式＝${yen.format(calculated.standardDirect)}</span>${importSource}${precisionInput}${item.manualCostNote ? `<span class="limit-warning">${h(item.manualCostNote)}</span>` : ""}${auditDetail}</td>
+        <td><select class="line-code table-item-select" aria-label="作業項目を変更">${itemEditorOptions}</select><span class="item-code">クリックして作業項目を変更 ｜ 標準歩掛 ${numberFormat.format(item.standardQuantity)} ${h(item.unit)} 一式＝${yen.format(calculated.standardDirect)}</span>${importSource}${precisionInput}${groupMemo}${item.manualCostNote ? `<span class="limit-warning">${h(item.manualCostNote)}</span>` : ""}${auditDetail}</td>
         <td><input class="table-input line-quantity" type="number" min="${qRule.min}" step="${qRule.step}" inputmode="${qRule.integer ? "numeric" : "decimal"}" data-quantity-decimals="${qRule.decimals}" aria-description="${h(item.unit)}は${h(quantityLabel(qRule))}" value="${h(calculated.quantity)}"><span> ${h(item.unit)}</span><small>${h(quantityLabel(qRule))}</small></td>
         <td>${conditionInput}${rulesInput}${manualInput}<small>規定変化率 ${(calculated.ruleCorrectionRate * 100).toFixed(1)}%／適用係数 ${calculated.correctionFactor.toFixed(2)}</small>${item.quantityFormula ? `<small>${h(item.quantityFormula.note)}／数量係数 ${calculated.quantityFactor.toFixed(2)}</small>` : ""}</td>
         <td>${priceCell}</td>
@@ -1167,7 +1178,7 @@
     if (!estimate.lines.length) issues.push({ severity: "info", text: "作業項目がまだありません。" });
     estimate.lines.forEach((line) => {
       const item = master.workItems.find((entry) => entry.code === line.code);
-      const reason = surveyLineError(line, item, master);
+      const reason = result.pointCloudIssues?.get(line.id) || surveyLineError(line, item, master);
       if (reason) issues.push({ severity: "error", text: (item?.name || line.unavailable?.name || line.code) + "：" + reason + "（計算対象外）" });
       else if (item.manualCostRequired) issues.push({ severity: "warn", text: `${item.name}：別途計上費・係数を原資料で確認してください。` });
       if (item && Math.abs(num(line.correctionRate)) > 1e-12) issues.push({ severity: "warn", text: `${item.name}：手動変化率の根拠確認が必要です。` });
@@ -1352,7 +1363,7 @@
     });
     let rowNumber = 0;
     const workRows = [...groups.entries()].map(([category, lines]) => {
-      const detail = lines.map((line) => `<tr><td>${++rowNumber}</td><td><b>${h(line.name)}</b><small>${h(line.code)}／${h(line.category)}</small></td><td>${priceMultiplier(line)}${line.priceQuantity > 1 || line.quantity !== line.appliedQuantity ? `<small>入力 ${numberFormat.format(line.quantity)}${h(line.unit)}</small>` : ""}</td><td>${h(priceUnit(line))}</td><td>${money(line.totalUnitPrice ?? line.unitPrice)}${line.totalUnitPrice != null && line.precision ? "<small>精度込</small>" : ""}</td><td>${money(line.directWork)}</td><td>${money(line.total)}</td></tr>`).join("");
+      const detail = lines.map((line) => `<tr><td>${++rowNumber}</td><td><b>${h(line.name)}</b><small>${h(line.code)}／${h(line.category)}${line.pointCloudGroup ? "／" + h(line.pointCloudGroup) : ""}</small></td><td>${priceMultiplier(line)}${line.priceQuantity > 1 || line.quantity !== line.appliedQuantity ? `<small>入力 ${numberFormat.format(line.quantity)}${h(line.unit)}</small>` : ""}</td><td>${h(priceUnit(line))}</td><td>${money(line.totalUnitPrice ?? line.unitPrice)}${line.totalUnitPrice != null && line.precision ? "<small>精度込</small>" : ""}</td><td>${money(line.directWork)}</td><td>${money(line.total)}</td></tr>`).join("");
       const subtotal = lines.reduce((sum, line) => sum + line.total, 0);
       return `${detail}<tr class="subtotal-row"><td colspan="6">${h(category)} 小計</td><td>${money(subtotal)}</td></tr>`;
     }).join("");
@@ -1395,6 +1406,7 @@
       if (!item || line.unavailable) continue;
       const labels = Object.values(line.correctionSelectionLabels || {});
       if (item.conditionFormula && line.conditionValue != null) labels.push(item.conditionFormula.label + " " + line.conditionValue + item.conditionFormula.unit);
+      if (item.pointCloudBundle) labels.push("作業グループ " + (line.pointCloudGroup || "指定なし"));
       if (line.workArea != null) labels.push("作業面積 " + line.workArea + "km²");
       if (line.correctionRate) labels.push("手動 " + enginePercent(line.correctionRate) + "%");
       if (labels.length) conditionRows.push([line.code + " " + item.name, labels.join(" ／ ")]);
@@ -1522,7 +1534,7 @@
     const item = activeMaster().workItems.find((entry) => entry.code === code);
     const validation = updateSurveyAddState(item);
     if (!validation.valid) { showMissingInputPopup(validation); return; }
-    estimate.lines.push({ id: `line-${Date.now()}-${Math.random().toString(16).slice(2)}`, code, quantity: validation.quantity, workArea: validation.workArea, correctionRate: 0, correctionSelections: validation.correctionSelections, correctionSelectionLabels: validation.correctionSelectionLabels, correctionSelectionValues: validation.correctionSelectionValues, conditionValue: validation.conditionValue, precisionRate: item.precisionRate, manualUnitPrice: 0 });
+    estimate.lines.push({ id: `line-${Date.now()}-${Math.random().toString(16).slice(2)}`, code, quantity: validation.quantity, ...(item.pointCloudBundle ? { pointCloudGroup: $("surveyCloudGroup")?.value.trim() || "" } : {}), workArea: validation.workArea, correctionRate: 0, correctionSelections: validation.correctionSelections, correctionSelectionLabels: validation.correctionSelectionLabels, correctionSelectionValues: validation.correctionSelectionValues, conditionValue: validation.conditionValue, precisionRate: item.precisionRate, manualUnitPrice: 0 });
     $("newItemQuantity").value = "";
     updateSelectedItemMeta();
     recalculate();
@@ -2147,6 +2159,7 @@
         const valueKey = surveyConditionValueMemoryKey(item);
         if (valueKey) conditionMemory("survey").values[valueKey] = line.conditionValue;
       }
+      if (event.target.classList.contains("line-cloud-group")) line.pointCloudGroup = event.target.value.trim();
       if (event.target.classList.contains("line-area")) line.workArea = event.target.value === "" ? null : num(event.target.value);
       if (event.target.classList.contains("line-manual-price")) line.manualUnitPrice = Math.max(0, num(event.target.value));
       const result = currentResult();
@@ -2167,6 +2180,7 @@
           line.correctionRate = 0;
           Object.assign(line, inheritedSurveyConditions(item));
           delete line.workArea;
+          delete line.pointCloudGroup;
           line.precisionRate = item.precisionRate;
           line.manualUnitPrice = 0;
           showToast(`作業項目を「${item.name}」へ変更しました。積算数量を入力してください`);
@@ -2274,6 +2288,7 @@
     getSurveyRegulationGroups: () => clone(surveyRegulationGroups),
     getSurveyRegulationGroup: (item) => clone(regulationGroupForItem(item)),
     getSurveyRegulationPath: regulationPathForItem,
+    getSurveySource: item => item.source?.url ? item.source : (activeMaster().sourceLinks || []).find(link => String(link?.label || "").includes("第1編 測量業務")),
     getConditionMemory: (scope) => conditionMemory(scope),
     getWorkflowState: workflowState,
     saveDraft: scheduleSave,

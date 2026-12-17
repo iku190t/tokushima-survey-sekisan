@@ -12,6 +12,44 @@ const surveyMaster = JSON.parse(fs.readFileSync(path.join(root, "data", "master-
 const context = { window: {} };
 vm.runInNewContext(fs.readFileSync(path.join(root, "data", "consulting-master.js"), "utf8"), context);
 const consultingMaster = context.window.CONSULTING_MASTER;
+const consultingEngine = require("../consulting-engine.js");
+const pack = require("../data/consulting-rule-pack.json");
+const marketItems = require("../data/geology-market-items.js");
+vm.runInNewContext(fs.readFileSync(path.join(root, "data", "consulting-condition-rules.js"), "utf8"), context);
+const conditionRules = context.window.CONSULTING_CONDITION_RULES;
+const workByScope = new Map();
+for (const preset of [...pack.rules, ...marketItems]) {
+  const year = preset.fiscalYear;
+  const family = pack.families.find((f) => f.serviceType === preset.serviceType && f.fiscalYear === year && f.familyCode === preset.familyCode);
+  const condition = consultingEngine.findConditionRule(preset, conditionRules, year);
+  const coverage = consultingEngine.classifyPresetCoverage(preset, condition, family);
+  if (!coverage.canCalculate && coverage.status !== "incomplete-rule") continue;
+  const scope = year + "/" + (preset.serviceType.startsWith("geology") ? "geology" : preset.serviceType);
+  if (!workByScope.has(scope)) workByScope.set(scope, []);
+  workByScope.get(scope).push({ ...preset, label: condition?.displayName || preset.label.replace(/\(\)/g, "") });
+}
+for (const rules of workByScope.values()) {
+  for (const rule of rules) {
+    const { matches, rule: selected } = engine.matchConsultingTasks(rule.label, rules);
+    assert.ok(matches.includes(rule), "作業名の一致候補に含まれない " + rule.id);
+    assert.strictEqual(selected, matches.length > 1 ? null : rule, "同名項目は候補選択を経由 " + rule.id);
+  }
+}
+const matchingTasks = [
+  { label: "1-1 打合せ等 業務着手時", familyCode: "1-1" },
+  { label: "1-10 照査", familyCode: "1-10" },
+  { label: "3-4-1 受振点間隔5m", familyCode: "3-4", serviceType: "geologyAnalysis" },
+  { label: "3-4-1 受振点間隔5m", familyCode: "3-4", serviceType: "geologyGeneral" }
+];
+assert.strictEqual(engine.matchConsultingTasks("１－１", matchingTasks).rule, matchingTasks[0]);
+assert.strictEqual(engine.matchConsultingTasks("打ち合わせ", matchingTasks).rule, matchingTasks[0]);
+assert.strictEqual(engine.matchConsultingTasks("照査", matchingTasks).rule, matchingTasks[1]);
+assert.strictEqual(engine.matchConsultingTasks("受振点間隔５ｍ", matchingTasks).matches.length, 2);
+assert.strictEqual(engine.matchConsultingTasks("5", matchingTasks).matches.length, 0);
+assert.strictEqual(engine.matchConsultingTasks("業務", matchingTasks).matches.length, 0);
+const borings = engine.matchConsultingTasks("機械ボーリング Ø６６㎜", workByScope.get("2026/geology"));
+assert.ok(borings.matches.length > 1 && !borings.rule && borings.matches.every((rule) => rule.marketOnly && /φ66mm/.test(rule.label)));
+assert.ok(engine.matchConsultingTasks("土質ボーリング φ66mm れき混じり土砂", workByScope.get("2026/geology")).rule.marketOnly);
 const jurisdictions = [{ code: "36", name: "徳島県" }, { code: "mlit", name: "国土交通省（直轄）" }];
 
 const pages = [{

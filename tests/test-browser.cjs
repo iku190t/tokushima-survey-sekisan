@@ -31,7 +31,7 @@ fs.mkdirSync(output, {recursive:true});
     const tab = scope => page.locator('.view-tab[data-business-scope="' + scope + '"]').click();
     const view = name => page.locator('.view-tab[data-view="' + name + '"]').first().click();
     const total = () => page.evaluate(() => window.EzSekisanApp.getSurveyResult().totals.total);
-    for (const [scope, expected] of Object.entries({design:314,planning:117,geology:40})) {
+    for (const [scope, expected] of Object.entries({design:332,planning:122,geology:127})) {
       await tab(scope);
       await page.click("#openWorkCatalog");
       const rows = page.locator("#workCatalogList article");
@@ -40,17 +40,23 @@ fs.mkdirSync(output, {recursive:true});
       console.log(scope, "automatic", await rows.count(), "/", expected);
       const selected = await rows.first().locator("strong").textContent();
       await rows.first().locator("button").click();
-      assert.ok((await page.locator("#consultingPreset option:checked").textContent()).includes(selected));
+      assert.ok((await page.locator("#consultingPreset option:checked").textContent()).includes(selected.replace(/^地質(?:解析|一般)　/,"")));
       await page.click("#openWorkCatalog");
       await page.selectOption("#workCatalogMode","manual");
       if (await rows.count()) {
         const task = await rows.first().locator("strong").textContent();
         await rows.first().locator("button").click();
-        assert.equal(await page.inputValue("#consultingTaskName"),task);
-        assert.equal(await page.inputValue("#consultingDays"),"");
+        assert.ok(task.includes(await page.locator("#consultingPresetBasis strong").textContent().then(t=>t.replace(/^人工入力　/,""))));
+        assert.equal(await page.locator(".manual-walk-days").first().inputValue(),"");
       } else await page.keyboard.press("Escape");
     }
     await tab("survey");
+    await page.click("#openSurveyCatalog");
+    assert.equal(await page.locator("#workCatalogList article").count(),152);
+    await page.fill("#workCatalogQuery","11-1-2-1");
+    assert.equal(await page.locator("#workCatalogList article").count(),1);
+    await page.press("#workCatalogQuery","Enter");
+    assert.equal(await page.inputValue("#itemSelect"),"11-1-2-1");
     const runSurvey = ({ codes, masterId }) => page.evaluate(({ codes, masterId }) => {
       const app = window.EzSekisanApp;
       const get = id => document.getElementById(id);
@@ -105,9 +111,16 @@ fs.mkdirSync(output, {recursive:true});
     if (!process.env.QUICK) for (const id of [...ids].reverse()) {
       const check = await runSurvey({masterId:id});
       console.log(check.master,check.count);
-      assert.equal(check.count,id === "standard-r8-2026" ? 141 : 134);
+      assert.equal(check.count,id === "standard-r8-2026" ? 152 : 150);
       assert.deepEqual(check.failures,[]);
     }
+    await page.click("#newEstimateButton");
+    const cloud = await runSurvey({codes:["11-1-2-1","11-1-2-2"]});
+    assert.deepEqual(cloud.failures,[]);
+    assert.equal(await page.evaluate(()=>window.EzSekisanApp.getSurveyResult().lines.filter(x=>x.sharedExpenseApplied).length),1);
+    await page.locator(".line-cloud-group").last().fill("B");
+    await page.locator(".line-cloud-group").last().press("Tab");
+    assert.equal(await page.evaluate(()=>window.EzSekisanApp.getSurveyResult().lines.filter(x=>x.sharedExpenseApplied).length),2);
     await page.click("#newEstimateButton");
     await page.selectOption("#itemSelect","9-1-2");
     await page.fill("#newItemQuantity","0.1");

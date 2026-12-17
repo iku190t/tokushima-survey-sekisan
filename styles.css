@@ -169,7 +169,19 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); box-shad
 .selected-parameter { grid-column: 1 / -1; padding: 9px 11px; color: #174d3e; background: #e6f5ed; border-left: 4px solid #2e8268; border-radius: 7px; font-weight: 700; }
 .consulting-formula-list ol, .consulting-applicability ol { margin: 10px 0 0; padding-left: 22px; line-height: 1.65; }
 .consulting-formula-list .field { margin-top: 10px; }
-.consulting-market-fields { grid-column: 1 / -1; }
+.consulting-market-fields, .rule-source-details, #consultingConditionSummary { grid-column: 1 / -1; }
+.consulting-market-fields label { min-width: 0; }
+.consulting-market-unit-field[hidden], #consultingConditionSummary:empty { display: none; }
+#consultingConditionSummary { margin: 0; font-size: 13px; }
+.rule-source-details summary { cursor: pointer; font-weight: 700; color: var(--green); }
+.rule-source-details a { color: var(--green); }
+@media (min-width: 721px) {
+  #consultingConditionFields .consulting-market-fields .span-2 { grid-column: 2 / -1; }
+}
+@media (min-width: 1331px) {
+  .verified-preset-row:has(.consulting-quantity-fields > .field:first-child:not([hidden]) + .field) { grid-template-columns: minmax(180px,.85fr) minmax(300px,1.65fr) minmax(240px,1fr) auto; }
+  .consulting-quantity-fields:has(> .field:first-child:not([hidden]) + .field) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
 .badge.verified { background: #dff3e8; color: #175f46; }
 .additional-cost-entry { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
 .additional-cost-entry > summary { cursor: pointer; font-weight: 800; color: var(--green); }
@@ -339,6 +351,24 @@ td:first-child { padding-left: 22px; text-align: left; white-space: normal; min-
 .document-choice[hidden], .field[hidden] { display: none; }
 .cost-input:disabled { background: #edf4ef; color: #215240; opacity: 1; }
 .walk-catalog { width: min(94vw, 860px); border: none; border-radius: 16px; padding: clamp(14px, 3vw, 28px); color: var(--ink); }
+.walk-catalog .catalog-controls { grid-template-columns: minmax(170px,1.15fr) minmax(160px,1fr) minmax(165px,.8fr); }
+.walk-catalog .field, .walk-catalog article > div { min-width: 0; overflow-wrap: anywhere; }
+.walk-catalog article button { flex-shrink: 0; }
+.manual-walk-total { display: grid; gap: 8px; font-size: 12px; color: var(--muted); }
+.manual-walk-total strong { display:flex; align-items:center; color:var(--green); font-size:16px; min-height:44px; font-variant-numeric:tabular-nums; }
+.manual-walk-fields .manual-basis-field { grid-column: 1 / -1; }
+.manual-walk-fields .field { min-width: 0; }
+#consultingPreset:has(option[data-mode="manual"]:checked) { background-color: #fffcf4; border-color: #c7a557; }
+.line-cloud-group { min-width: 100px; }
+#consultingConditionFields > .consulting-applicability { margin-top: 12px; }
+@media (max-width:720px) {
+  .walk-catalog .catalog-controls { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
+  .walk-catalog .catalog-controls .field:first-child { grid-column:1 / -1; }
+  .walk-catalog select, .walk-catalog input { width:100%; max-width:100%; min-width:0; }
+  .walk-catalog .catalog-list article { gap:8px; }
+  .walk-catalog .catalog-list article button { width:100%; }
+  .manual-walk-total { display:flex; gap:12px; align-items:center; }
+}
 .walk-catalog::backdrop { background: rgb(10 32 25 / 40%); }
 .walk-catalog .card-title-row { gap: 12px; }
 .walk-catalog button { white-space: nowrap; }
@@ -674,7 +704,8 @@ td:first-child { padding-left: 22px; text-align: left; white-space: normal; min-
   .header-actions { justify-content: flex-start; }
   .save-state { width: 100%; }
   .project-strip, .picker-grid, .consulting-picker-grid, .verified-preset-row, .cost-grid, .master-head-grid, .role-price-grid, .formula-grid, .rate-preset-row, .additional-cost-grid, .feature-video { grid-template-columns: 1fr; }
-  .verified-preset-row { grid-template-areas: "group" "item" "quantity" "add" "basis" "conditions" "status"; }
+  .verified-preset-row { grid-template-areas: "group" "item" "quantity" "basis" "conditions" "status" "add"; }
+  .verified-preset-row .add-button { width: 100%; min-height: 44px; }
   .additional-cost-grid .span-2 { grid-column: auto; }
   .view-tabs { overflow-x: visible; flex-wrap: wrap; padding-block: 5px; }
   .view-tab-group { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }

@@ -10,7 +10,7 @@ const ui = fs.readFileSync(path.join(root, "consulting.js"), "utf8");
 const engine = fs.readFileSync(path.join(root, "consulting-engine.js"), "utf8");
 const master = fs.readFileSync(path.join(root, "data", "consulting-master.js"), "utf8");
 const workCatalog = fs.readFileSync(path.join(root, "data", "consulting-work-catalog.js"), "utf8");
-const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+const ids = new Set([...(html + ui).matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 const referencedIds = new Set([...ui.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]));
 assert.deepStrictEqual([...referencedIds].filter((id) => !ids.has(id)), [], "consulting.jsから参照するHTML要素が揃う");
 
@@ -40,7 +40,7 @@ assert.ok(ui.includes("function renderAll(resetManualTask = false)") && ui.inclu
 assert.ok(html.includes('data-consulting-scope="design-planning"') && html.includes('data-consulting-scope="geology"'), "タブに対応する積上費用だけを表示する");
 assert.ok(master.includes('id: "design-note-r8"') && master.includes('id: "design-note-r7"') && master.includes('id: "design-note-r6"') && master.includes("designLead: 0.5") && master.includes("designEngineerA: 1.0"), "令和6～8年度の設計留意書歩掛をプリセットする");
 assert.ok(ui.includes("CONSULTING_RULE_PACK") && ui.includes("preset.fiscalYear") && !ui.includes("consultingPresetSearch"), "照合済み標準歩掛を年度・業務タブ・キーワードで絞る");
-assert.ok(ui.includes("classifyPresetCoverage(preset, conditionRule, familyForPreset(preset)).canCalculate") && ui.includes("この業務区分の全国標準参考歩掛は未収録"), "条件表・補正式まで構造化済みの項目だけを共通判定で通常候補へ表示する");
+assert.ok(ui.includes('coverage.canCalculate || coverage.status === "incomplete-rule"') && ui.includes("renderManualWalk(preset)") && ui.includes("manualValidation(preset)") && ui.includes('coverageStatus:"manual-labor"'), "選択可能な全工種を掲載し、手動人工と自動歩掛の適用を分離する");
 assert.ok(ui.includes("setUnifiedFiscalYear") && ui.includes("ezsekisan:fiscalyearchange") && app.includes("setUnifiedFiscalYear"), "4業務の年度を同じ全国標準単価セットへ同期する");
 assert.ok(ui.includes("standardWalk?.fiscalYear") && ui.includes("year-mismatch-row") && ui.includes("測量と設計等の積算年度が一致しない"), "異年度の歩掛と測量合算を計算対象外にする");
 assert.ok(ui.includes("unitCatalog.definitions.map") && !html.includes("<option>m</option>"), "積上費用と地質市場単価で監査済み単位台帳を共用する");
@@ -58,7 +58,7 @@ assert.ok(ui.includes("parseStandardQuantity") && ui.includes("calculateStandard
 assert.ok(!html.includes('id="consultingConditionsConfirmed"') && !ui.includes("consultingConditionsConfirmed"), "形式的な確認チェックを表示・要求しない");
 assert.ok(ui.includes("presetInputValidation") && ui.includes("updatePresetAddState") && ui.includes("calculateConditionCorrection"), "必要な数量・条件を自動検査して追加ボタンを制御する");
 assert.ok(ui.includes("app.showMissingInputPopup(inputValidation)") && ui.includes("focusSelector") && !ui.includes('$("addConsultingPresetButton").disabled = !validation.valid'), "設計・調査計画・地質でも追加時に不足項目をポップアップ表示して該当欄へ移動する");
-assert.ok(ui.includes("completeImportedPreset") && ui.includes("数量・条件を入力") && ui.includes("pendingPresetLineId") && ui.includes("importSource: importedSource"), "PDFから作業項目だけを追加し通常入力で数量・条件を補完する");
+assert.ok(ui.includes("completeImportedPreset") && ui.includes('"人工・根拠"') && ui.includes('"数量・条件"') && ui.includes("pendingPresetLineId") && ui.includes("importSource: importedSource"), "PDFから作業項目だけを追加し通常入力で数量・条件を補完する");
 assert.ok(ui.includes("lineBasisDetails") && ui.includes("計算根拠を見る") && ui.includes("適用条件・補正") && ui.includes("国交省資料・該当ページを開く"), "追加明細から年度・数量・条件・出典を一度に確認できる");
 assert.ok(ui.includes("familyForPreset") && ui.includes("consulting-parameter-value") && ui.includes("consultingFormulaModel") && ui.includes("compileFormula"), "適用条件表と補正式を歩掛へ結び付ける");
 assert.ok(!html.includes('id="consultingPresetMultiplier"'), "利用者へ補正係数の手計算を要求しない");

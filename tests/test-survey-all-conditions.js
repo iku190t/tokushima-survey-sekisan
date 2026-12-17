@@ -50,6 +50,17 @@ function compareSourceRates(master) {
   }
   assert.equal(matched, 108);
   assert.equal(seen.size, 112);
+  const compact = text.replace(/\s/g, "");
+  for (const [section, title] of [["11-1", "UAV写真点群測量"], ["11-2", "地上レーザ測量"]]) {
+    const entries = master.workItems.filter((item) => item.pointCloudBundle === section + "-2");
+    for (const item of entries) {
+      const { a, b, unit, precisionMachineShare } = item.expenseFormula;
+      assert.equal(unit, 1000);
+      assert.equal(item.source.ratioUrl, original.url + "#page=" + (start + 4));
+      assert.ok(compact.includes(section + title + "機械経費等(千円)=" + a.toLocaleString("ja-JP") + "×(作業量:km2)+" + b), file + " " + item.code);
+      assert.ok(compact.includes(section + title + "機械経費(千円)=機械経費等(千円)×" + precisionMachineShare.toFixed(2)), file + " " + item.code);
+    }
+  }
   console.log(`OK: ${file} / ${matched * 3} cost rates / 4 manual items`);
 }
 
@@ -89,8 +100,8 @@ function expectedPrecision(code) {
   if (/^8-2-|^8-3-[35]$|^9-1-2$/.test(code)) return .05;
   if (code === "8-3-2") return .02;
   if (/^8-3-1$|^8-4-2-|^10-2-1-/.test(code)) return .03;
-  if (/^8-4-1-|^11-2-2$/.test(code)) return .07;
-  if (code === "11-1-2") return .06;
+  if (/^8-4-1-|^11-2-2(?:-|$)/.test(code)) return .07;
+  if (/^11-1-2(?:-|$)/.test(code)) return .06;
   return 0;
 }
 
@@ -105,8 +116,90 @@ function checkNumbers(result, label) {
   assert.equal(result.labor + result.machine + result.communication + result.material + result.roundingAdjustment, result.directWork, label);
 }
 
+function checkPointCloudSource(bundle, details) {
+  const { url } = bundle.source;
+  const [documentUrl, page] = url.split("#page=");
+  const file = path.join(root, "tmp", "pdfs", "mlit-all", path.basename(documentUrl));
+  const original = require("../data/source-audits/mlit-gyoumu-sekisan-documents.json").documents.find((entry) => entry.url === documentUrl);
+  assert.equal(require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex"), original.sha256);
+  const text = require("node:child_process").execFileSync("pdftotext", [
+    "-layout", "-W", "578", "-H", "838", "-f", page, "-l", page, file, "-"
+  ], { encoding: "utf8" }).normalize("NFKC");
+  const rows = text.split("\n").filter((line) => /\d+\.\d/.test(line) && /[内外]\s+1/.test(line) && !/[内外]業計/.test(line))
+    .map((line) => line.split(/[内外]\s+1/)[0].match(/\d+\.\d/g).map(Number)).slice(1); // 作業計画を除く
+  if (text.includes("縦横断面データファイル作成")) {
+    // 改定前は表本体でなく注記にある追加人工。
+    const optional = [...text.split("縦横断面データファイル作成")[1].split("編成")[0].matchAll(/測量\S+\s+(\d+\.\d)/g)].map((match) => Number(match[1]));
+    rows.splice(rows.length - 1, 0, optional);
+  }
+  assert.deepEqual(details.map((item) => Object.values(item.laborDays)), rows, url);
+}
+
+function checkPointCloud(master) {
+  const bundles = master.workItems.filter((item) => item.pointCloudBundle === item.code);
+  assert.equal(bundles.length, master.fiscalYear === 2026 ? 2 : 3);
+  const calculate = (lines, options) => engine.calculateEstimate({ lines, options }, master);
+  for (const bundle of bundles) {
+    const details = master.workItems.filter((item) => item.pointCloudDetail && item.pointCloudBundle === bundle.code);
+    const label = master.fiscalYear + " " + bundle.code;
+    assert.equal(details.length, bundle.code === "11-1-2" ? 6 : 5, label);
+    if (process.argv.includes("--source-pdfs")) checkPointCloudSource(bundle, details);
+    const group = details.map((masterItem) => ({ masterItem, quantity: .1 }));
+    const aggregate = { masterItem: bundle, quantity: .1 };
+    const expectedMachine = { "11-1-2": 433500, "11-2-2": 818600, "11-3-2": 0 }[bundle.code];
+    assert.equal(calculate(group).totals.machine, expectedMachine, label);
+    for (const quantity of [.001, .037, .1, .2]) {
+      for (const correctionRate of [0, .17]) {
+        for (const useFourSignificantDigits of [true, false]) {
+          const options = { useFourSignificantDigits, useElectronicDeliverable: true };
+          const lines = group.map((line) => ({ ...line, quantity, correctionRate }));
+          const whole = calculate([{ ...aggregate, quantity, correctionRate }], options);
+          const result = calculate(lines, options);
+          assert.deepEqual(result.totals, whole.totals, label + " 全工程と一式");
+          result.lines.forEach((row) => checkNumbers(row, label));
+          assert.deepEqual(calculate([...lines].reverse(), options).lines.reverse(), result.lines, label + " 並び替え");
+          assert.equal(result.lines.filter((row) => row.sharedExpenseApplied).length, expectedMachine ? 1 : 0, label);
+        }
+      }
+    }
+    assert.deepEqual(calculate([aggregate, ...group]), calculate([aggregate]), label + " 一式と個別の二重計上防止");
+    assert.ok(engine.pointCloudIssue(group[0], [aggregate, ...group]).includes("一式"));
+    assert.equal(calculate([...group, { ...group[0] }]).lines.length, 0, label + " 重複工程");
+    assert.equal(calculate([{ ...group[0], quantity: .12 }, group[1]]).lines.length, 0, label + " 異なる測定面積");
+    const split = [group[0], { ...group[0], pointCloudGroup: "別工区" }];
+    assert.equal(calculate(split).totals.machine, 2 * expectedMachine, label + " 同面積の別作業");
+    assert.equal(calculate([aggregate, { ...group[0], pointCloudGroup: "別工区" }]).totals.machine, 2 * expectedMachine, label + " 一式と別工区の個別");
+    assert.equal(calculate([{ ...group[0], inputPending: true }, group[1]]).totals.machine, expectedMachine, label + " 未入力除外");
+    const corrected = calculate([{ ...group[0], correctionRate: .1 }, group[1]]);
+    assert.equal(corrected.totals.machine, expectedMachine, label + " 個別補正");
+    assert.deepEqual(corrected.lines.map((line) => line.correctionFactor), [1.1, 1]);
+    assert.ok(corrected.totals.directLabor > calculate(group.slice(0, 2)).totals.directLabor);
+    if (process.argv.includes("--point-cloud-subsets")) {
+      for (let k = 1; k <= 200; k++) {
+        for (let mask = 1; mask < 2 ** group.length; mask++) {
+          const selected = group.filter((_, i) => mask & (1 << i)).map((line) => ({ ...line, quantity: k / 1000 }));
+          const result = calculate(selected);
+          assert.equal(result.lines.length, selected.length);
+          result.lines.forEach((row) => checkNumbers(row, label));
+          if (selected.length === group.length) assert.deepEqual(result.totals, calculate([{ ...aggregate, quantity: k / 1000 }]).totals);
+        }
+      }
+    }
+    if (master.fiscalYear === 2026) {
+      const first = calculate([group[0]]).lines[0];
+      const labor = bundle.code === "11-1-2"
+        ? (47 * 52700 + 11 * 41300 + 33 * 37700 + 11 * 29600) / 10
+        : (49 * 52700 + 20 * 37700 + 25 * 29600) / 10;
+      assert.equal(first.labor, labor);
+      assert.equal(first.precision, bundle.code === "11-1-2"
+        ? Math.floor((labor + 433500 * .70) * .06) : Math.floor((labor + 818600 * .75) * .07));
+    }
+  }
+}
+
 for (const master of masters) {
   const year = master.fiscalYear;
+  checkPointCloud(master);
   if (process.argv.includes("--source-pdfs")) compareSourceRates(master);
   assert.deepEqual(master, require("../data/master-standard-r" + (year - 2018) + ".json"), "画面用と配信用の全項目が一致");
   const items = master.workItems.slice();
@@ -115,7 +208,7 @@ for (const master of masters) {
     assert.ok(index >= 0);
     items.splice(index, 1, ...expansion.items);
   }
-  assert.equal(items.length, year === 2026 ? 141 : 134);
+  assert.equal(items.length, year === 2026 ? 152 : 150);
   assert.equal(new Set(items.map((item) => item.code)).size, items.length);
   let checks = 0;
   let boundaries = 0;
@@ -178,7 +271,7 @@ for (const master of masters) {
     }
     checkBoundary("quantity", 0, false);
     if (formula) checkBoundary("conditionValue", 0, false);
-    lines.push({ ...base, correctionSelections: rules[0] });
+    if (!item.pointCloudBundle || item.pointCloudDetail) lines.push({ ...base, correctionSelections: rules[0] });
   }
 
   for (const { rate: safetyRate } of master.safetyRates) {
